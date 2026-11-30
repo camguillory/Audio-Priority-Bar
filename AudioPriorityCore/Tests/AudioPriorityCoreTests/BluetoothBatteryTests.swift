@@ -152,4 +152,32 @@ func pairedSpeakersAndHeadphonesBecomeOutputsWithCoreAudioUIDs() throws {
         role: .output
     )
     #expect(BluetoothBattery.address(of: usb) == nil)
+
+    // A TV paired over Bluetooth must not claim a connected or disconnected
+    // AirPlay Screen row of the same name (#113), while LE Audio UIDs still
+    // fall back to matching by name.
+    var tvReport = report
+    tvReport.pairedAudio.append(
+        PairedBluetoothDevice(name: "TV", address: "11-22-33-44-55-66", category: .speaker)
+    )
+    let connectedScreenTV = AudioDevice(
+        platformID: 3,
+        uid: "AA:BB:CC:DD:EE:FF-30876358198375-screen",
+        name: "TV",
+        role: .output,
+        declaredCategory: .speaker,
+        transportType: 0x6169_7270
+    )
+    let disconnectedScreenTV = StoredDevice(device: connectedScreenTV, lastSeen: .distantPast)
+        .disconnectedDevice()
+    #expect(tvReport.bluetoothDevice(for: connectedScreenTV) == nil)
+    #expect(tvReport.bluetoothDevice(for: disconnectedScreenTV) == nil)
+    let leAudioBuds = AudioDevice(
+        platformID: 4,
+        uid: "le-audio-2",
+        name: "Galaxy Buds FE",
+        role: .output,
+        transportType: 0x626C_6561
+    )
+    #expect(tvReport.bluetoothDevice(for: leAudioBuds)?.address == "AC-80-FB-D0-0C-82")
 }

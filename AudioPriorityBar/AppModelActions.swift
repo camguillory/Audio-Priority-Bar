@@ -596,7 +596,7 @@ extension AppModel {
         to destination: Int
     ) {
         let current = category == .speaker ? speakerDevices : headphoneDevices
-        let pinned = current.prefix(while: \.isAirPlay).count
+        let pinned = current.prefix(while: \.isTransientAirPlay).count
         let count = current.count
         guard source.allSatisfy((pinned..<count).contains),
               (0...count).contains(destination) else {
@@ -638,13 +638,13 @@ extension AppModel {
               let device = (speakerDevices + headphoneDevices).first(where: {
                   $0.id == id
               }),
-              !device.isAirPlay else { return false }
+              !device.isTransientAirPlay else { return false }
         let sourceCategory = store.category(for: device)
         if sourceCategory == category {
             let devices = category == .speaker
                 ? speakerDevices
                 : headphoneDevices
-            let pinned = devices.prefix(while: \.isAirPlay).count
+            let pinned = devices.prefix(while: \.isTransientAirPlay).count
             guard let source = devices.firstIndex(of: device) else { return false }
             moveOutput(
                 in: category,
@@ -660,7 +660,7 @@ extension AppModel {
         var devices = category == .speaker
             ? speakerDevices
             : headphoneDevices
-        let pinned = devices.prefix(while: \.isAirPlay).count
+        let pinned = devices.prefix(while: \.isTransientAirPlay).count
         guard let source = devices.firstIndex(where: {
             $0.id == id
         }) else { return false }

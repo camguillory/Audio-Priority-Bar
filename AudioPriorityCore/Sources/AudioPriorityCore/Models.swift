@@ -46,6 +46,8 @@ public struct AudioDevice: Identifiable, Equatable, Hashable, Sendable {
     /// Zero when unknown, as it is for a disconnected device.
     public var transportType: UInt32 = 0
     public var isAirPlay: Bool { transportType == 0x6169_7270 } // 'airp'
+    public var isAirPlayScreen: Bool { PortIdentity(uid)?.isAirPlayScreen == true }
+    public var isTransientAirPlay: Bool { isAirPlay && !isAirPlayScreen }
     /// True for a confirmed serial-less USB port identity, nil when its
     /// hardware descriptor is still unavailable, false for a stable UID.
     public var usesUSBLocation: Bool? = false
@@ -150,7 +152,7 @@ public struct StoredDevice: Codable, Equatable, Sendable {
             lastSeen: lastSeen,
             declaredCategory: device.declaredCategory
         )
-        followsPortChanges = device.isDisplayOutput ? true : device.usesUSBLocation
+        followsPortChanges = device.isDisplayOutput || device.isAirPlayScreen ? true : device.usesUSBLocation
     }
 
     public func disconnectedDevice() -> AudioDevice {
@@ -160,7 +162,8 @@ public struct StoredDevice: Codable, Equatable, Sendable {
             name: name,
             role: role,
             isConnected: false,
-            declaredCategory: declaredCategory
+            declaredCategory: declaredCategory,
+            transportType: PortIdentity(uid)?.isAirPlayScreen == true ? 0x6169_7270 : 0
         )
     }
 

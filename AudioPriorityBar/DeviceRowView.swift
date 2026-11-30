@@ -184,7 +184,7 @@ struct DeviceRow: View {
                 // The priority number gives way to the drag handle while the
                 // row is hovered or dragged; a temporary AirPlay session has
                 // neither a saved rank nor a handle.
-                Text(device.isAirPlay ? "•" : "\(index - pinnedCount + 1)")
+                Text(device.isTransientAirPlay ? "•" : "\(index - pinnedCount + 1)")
                     .font(.caption.monospacedDigit().weight(.semibold))
                     .foregroundStyle(.secondary)
                     .opacity(showsDragHandle ? 0 : 1)
@@ -276,7 +276,7 @@ struct DeviceRow: View {
         }
         .contentShape(Rectangle())
         .onTapGesture { activate() }
-        .contextMenu { if !device.isAirPlay { actionItems } }
+        .contextMenu { if !device.isTransientAirPlay { actionItems } }
         // Undo the content inset for layout, so the row's text lines up with
         // the section heading while its highlight and hover area overhang it.
         .padding(.horizontal, -8)
@@ -286,7 +286,7 @@ struct DeviceRow: View {
         .onChange(of: model.actionsMenuDeviceID) { _, id in
             guard id == device.id else { return }
             model.actionsMenuDeviceID = nil
-            if !device.isAirPlay { openActionsMenu() }
+            if !device.isTransientAirPlay { openActionsMenu() }
         }
         .accessibilityElement(children: .contain)
         .accessibilityLabel(device.name)
@@ -295,10 +295,10 @@ struct DeviceRow: View {
         .accessibilityAction { activate() }
         .accessibilityAddTraits(isSelected ? .isSelected : [])
         .accessibilityAction(named: "Move Up") {
-            if !device.isAirPlay, index > pinnedCount { move(index - 1) }
+            if !device.isTransientAirPlay, index > pinnedCount { move(index - 1) }
         }
         .accessibilityAction(named: "Move Down") {
-            if !device.isAirPlay, index < count - 1 { move(index + 1) }
+            if !device.isTransientAirPlay, index < count - 1 { move(index + 1) }
         }
     }
 
@@ -388,7 +388,7 @@ struct DeviceRow: View {
 
     private var isRowHovered: Bool { hoveredDeviceID == device.id && !isDragging }
 
-    private var showsDragHandle: Bool { !device.isAirPlay && (isRowHovered || isLifted) }
+    private var showsDragHandle: Bool { !device.isTransientAirPlay && (isRowHovered || isLifted) }
 
     /// The selection override and actions menu appear only on hover, like
     /// the system's own lists, but stay visible to VoiceOver, which has no
@@ -451,7 +451,7 @@ struct DeviceRow: View {
                 .allowsHitTesting(showsRowControls)
             }
             if let headset { headsetButtons(headset) }
-            if !device.isAirPlay {
+            if !device.isTransientAirPlay {
                 actions
                     .opacity(showsRowControls ? 1 : 0)
                     .allowsHitTesting(showsRowControls)
@@ -805,7 +805,7 @@ struct DeviceRow: View {
     }
 
     private var accessibilityValue: String {
-        var values = device.isAirPlay
+        var values = device.isTransientAirPlay
             ? []
             : ["Priority \(index - pinnedCount + 1) of \(max(0, count - pinnedCount))"]
         if isSelected, !isUnavailable { values.append("Active") }

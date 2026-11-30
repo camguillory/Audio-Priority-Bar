@@ -134,8 +134,15 @@ public struct BluetoothBatteryReport: Equatable, Sendable {
     /// well as its output. The name is a fallback for a UID in some other
     /// shape, as in `levels(for:)`.
     public func bluetoothDevice(for device: AudioDevice) -> PairedBluetoothDevice? {
-        pairedAudio.first { device.uid.hasPrefix("\($0.address):") }
-            ?? pairedAudio.first { $0.name == device.name }
+        if let exact = pairedAudio.first(where: { device.uid.hasPrefix("\($0.address):") }) {
+            return exact
+        }
+        guard PortIdentity(device.uid) == nil,
+              device.transportType == 0
+                  || device.transportType == 0x626C_7565 // 'blue'
+                  || device.transportType == 0x626C_6561 // 'blea'
+        else { return nil }
+        return pairedAudio.first { $0.name == device.name }
     }
 
     /// Levels for an audio device. CoreAudio gives a Bluetooth device a UID

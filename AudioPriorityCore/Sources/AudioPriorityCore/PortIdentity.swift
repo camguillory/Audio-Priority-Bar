@@ -8,6 +8,7 @@ struct PortIdentity {
     let port: String
     let endpoint: String
     var usbLocation: UInt32?
+    var isAirPlayScreen = false
 
     init?(_ uid: String) {
         let parts = uid.components(separatedBy: ":")
@@ -22,6 +23,19 @@ struct PortIdentity {
             port = location
             endpoint = parts[4]
             usbLocation = address
+        } else if uid.hasSuffix("-screen") {
+            let withoutScreen = uid.dropLast("-screen".count)
+            guard let split = withoutScreen.lastIndex(of: "-") else { return nil }
+            let rawMAC = withoutScreen[..<split]
+            let session = withoutScreen[withoutScreen.index(after: split)...]
+            guard !session.isEmpty,
+                  session.utf8.allSatisfy({ (0x30...0x39).contains($0) }),
+                  UInt64(session) != nil,
+                  let mac = Self.canonicalMAC(rawMAC) else { return nil }
+            family = "\(mac)-screen"
+            port = uid
+            endpoint = ""
+            isAirPlayScreen = true
         } else {
             let parts = uid.components(separatedBy: "_")
             guard (1...2).contains(parts.count), parts[0].count == 36,
@@ -34,5 +48,20 @@ struct PortIdentity {
             port = uid
             endpoint = ""
         }
+    }
+
+    private static func canonicalMAC(_ text: Substring) -> String? {
+        let separator: Character = text.contains(":") ? ":" : "-"
+        let parts = text.split(separator: separator, omittingEmptySubsequences: false)
+        guard parts.count == 6,
+              parts.allSatisfy({ $0.count == 2 && $0.utf8.allSatisfy(Self.isASCIIHex) }) else {
+            return nil
+        }
+        let joined = parts.joined().uppercased()
+        return joined == "000000000000" ? nil : joined
+    }
+
+    private static func isASCIIHex(_ byte: UInt8) -> Bool {
+        (0x30...0x39).contains(byte) || (0x41...0x46).contains(byte) || (0x61...0x66).contains(byte)
     }
 }

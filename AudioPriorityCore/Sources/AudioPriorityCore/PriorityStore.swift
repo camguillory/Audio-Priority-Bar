@@ -102,10 +102,10 @@ public final class PriorityStore {
         var known = knownDevices
         reconcilePortChanges(devices, known: &known)
         // Devices present before this shipped never passed through the
-        // first-sight branch, so seed them once too. AirPlay sessions mint a
-        // fresh UID on every pick and vanish on disconnect, so storing them
-        // would only accumulate dead rows.
-        let persistent = devices.filter { !$0.isAirPlay }
+        // first-sight branch, so seed them once too. Audio-only AirPlay
+        // sessions mint a fresh UID on every pick and vanish on disconnect, so
+        // storing them would only accumulate dead rows.
+        let persistent = devices.filter { !$0.isTransientAirPlay }
         let seedsExisting = !defaults.bool(forKey: Key.virtualDefaults)
         for device in persistent {
             let existing = known.firstIndex {
@@ -142,15 +142,19 @@ public final class PriorityStore {
 
     /// Old Shortcuts may refer to the port where a device was first selected.
     public func currentUID(for uid: String, role: DeviceRole) -> String {
-        guard PortIdentity(uid) != nil else { return uid }
+        guard let identity = PortIdentity(uid) else { return uid }
         let known = knownDevices.filter { $0.role == role }
         if known.contains(where: { $0.uid == uid }) { return uid }
+        if identity.isAirPlayScreen {
+            return known.first { PortIdentity($0.uid)?.family == identity.family }?.uid ?? uid
+        }
         return known.first { $0.previousUIDs?.contains(uid) == true }?.uid ?? uid
     }
 
     private func reconcilePortChanges(_ devices: [AudioDevice], known: inout [StoredDevice]) {
         let candidates = devices.compactMap { device -> (AudioDevice, PortIdentity)? in
-            guard device.isConnected, device.isDisplayOutput || device.usesUSBLocation == true,
+            guard device.isConnected,
+                  device.isDisplayOutput || device.isAirPlayScreen || device.usesUSBLocation == true,
                   let identity = PortIdentity(device.uid),
                   (identity.usbLocation != nil) == (device.usesUSBLocation == true) else { return nil }
             return (device, identity)
@@ -159,12 +163,15 @@ public final class PriorityStore {
         let connected = Set(devices.filter(\.isConnected).map(\.uid))
         var ambiguous = Set(defaults.stringArray(forKey: Key.ambiguousPortFamilies) ?? [])
         for (family, group) in Dictionary(grouping: candidates, by: { $0.1.family }) {
-            if Set(group.map { $0.1.port }).count > 1, ambiguous.insert(family).inserted {
-                // Once two copies have appeared together, a future lone copy
-                // cannot prove which one moved. Keep using their exact UIDs.
-                defaults.set(ambiguous.sorted(), forKey: Key.ambiguousPortFamilies)
-                for i in known.indices where PortIdentity(known[i].uid)?.family == family {
-                    known[i].previousUIDs = nil
+            if Set(group.map { $0.1.port }).count > 1 {
+                if group[0].1.isAirPlayScreen { continue }
+                if ambiguous.insert(family).inserted {
+                    // Once two copies have appeared together, a future lone copy
+                    // cannot prove which one moved. Keep using their exact UIDs.
+                    defaults.set(ambiguous.sorted(), forKey: Key.ambiguousPortFamilies)
+                    for i in known.indices where PortIdentity(known[i].uid)?.family == family {
+                        known[i].previousUIDs = nil
+                    }
                 }
             }
             guard !ambiguous.contains(family) else { continue }
@@ -173,6 +180,7 @@ public final class PriorityStore {
                     guard stored.role == device.role, !connected.contains(stored.uid),
                           let old = PortIdentity(stored.uid), old.family == family,
                           old.endpoint == identity.endpoint else { return false }
+                    if old.isAirPlayScreen { return true }
                     if let verified = stored.followsPortChanges { return verified }
                     // Legacy displays have a separate record of their transport.
                     // USB serials can look exactly like port locations.
@@ -189,7 +197,9 @@ public final class PriorityStore {
                 let mergedUIDs = Set(records.map(\.uid))
                 known.removeAll { $0.role == device.role && mergedUIDs.contains($0.uid) }
                 var merged = StoredDevice(device: device, lastSeen: now())
-                merged.previousUIDs = aliases.subtracting([device.uid]).sorted()
+                merged.previousUIDs = device.isAirPlayScreen
+                    ? nil
+                    : aliases.subtracting([device.uid]).sorted()
                 known.append(merged)
             }
         }
@@ -286,7 +296,9 @@ public final class PriorityStore {
             // Forgetting clears every saved choice, so a display seen again
             // afterwards is genuinely new and gets the default once more.
             remove(uid, from: Key.displayDefaultsApplied)
-            add(uid, to: Key.forgottenPairedDevices)
+            if PortIdentity(uid) == nil {
+                add(uid, to: Key.forgottenPairedDevices)
+            }
         }
         remove(AudioDevice.pairingKey(of: uid), from: Key.separatelySelectedDevices)
     }
@@ -439,7 +451,7 @@ public final class PriorityStore {
     }
 
     public func category(for device: AudioDevice) -> OutputCategory {
-        if device.isAirPlay { return .speaker }
+        if device.isTransientAirPlay { return .speaker }
         let categories = defaults.dictionary(forKey: Key.categories)
             as? [String: String] ?? [:]
         if let raw = categories[device.uid],
@@ -463,7 +475,7 @@ public final class PriorityStore {
         _ category: OutputCategory,
         for device: AudioDevice
     ) {
-        guard !device.isAirPlay else { return }
+        guard !device.isTransientAirPlay else { return }
         var categories = defaults.dictionary(forKey: Key.categories)
             as? [String: String] ?? [:]
         categories[device.uid] = category.rawValue
@@ -477,7 +489,7 @@ public final class PriorityStore {
     }
 
     public func setNeverUse(_ device: AudioDevice, _ value: Bool) {
-        guard !device.isAirPlay else { return }
+        guard !device.isTransientAirPlay else { return }
         migrateLegacyNeverUseIfNeeded()
         let key = neverUseKey(for: device.role)
         var uids = defaults.stringArray(forKey: key) ?? []
@@ -500,12 +512,12 @@ public final class PriorityStore {
     }
 
     public func hide(_ device: AudioDevice) {
-        guard !device.isAirPlay else { return }
+        guard !device.isTransientAirPlay else { return }
         add(device.uid, to: hiddenKey(for: device))
     }
 
     public func hide(_ device: AudioDevice, in category: OutputCategory) {
-        guard !device.isAirPlay else { return }
+        guard !device.isTransientAirPlay else { return }
         add(device.uid, to: hiddenKey(for: category))
     }
 
@@ -672,8 +684,8 @@ public final class PriorityStore {
         // ponytail: device lists are tiny; index scans keep ordering obvious.
         return devices.enumerated()
             .sorted { left, right in
-                if left.element.isAirPlay != right.element.isAirPlay {
-                    return left.element.isAirPlay
+                if left.element.isTransientAirPlay != right.element.isTransientAirPlay {
+                    return left.element.isTransientAirPlay
                 }
                 let lhs = priorities.firstIndex(of: left.element.uid) ?? .max
                 let rhs = priorities.firstIndex(of: right.element.uid) ?? .max
@@ -683,7 +695,7 @@ public final class PriorityStore {
     }
 
     private func savePriorities(_ devices: [AudioDevice], key: String) {
-        let visible = devices.filter { !$0.isAirPlay }.map(\.uid)
+        let visible = devices.filter { !$0.isTransientAirPlay }.map(\.uid)
         let stored = defaults.stringArray(forKey: key) ?? []
         defaults.set(
             Self.mergeVisibleOrder(visible, into: stored),
