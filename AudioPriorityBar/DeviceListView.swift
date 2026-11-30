@@ -111,7 +111,7 @@ struct DeviceSectionView: View {
                     )
                     .padding(.horizontal, -8)
             } else {
-                let pinnedCount = devices.prefix(while: \.isAirPlay).count
+                let pinnedCount = devices.prefix(while: \.isTransientAirPlay).count
                 ForEach(Array(devices.enumerated()), id: \.element.id) {
                     index, device in
                     let lifted = drag?.device.id == device.id
@@ -196,7 +196,7 @@ struct DeviceSectionView: View {
             coordinateSpace: .named(PanelLayout.space)
         )
         .onChanged { value in
-            guard !device.isAirPlay else { return }
+            guard !device.isTransientAirPlay else { return }
             if drag == nil { hoveredDeviceID = nil }
             var session = drag ?? DeviceDrag(
                 device: device,
@@ -205,7 +205,7 @@ struct DeviceSectionView: View {
             )
             let hovered = layout.target(at: value.location)
             let minimum = hovered?.section == .speaker
-                ? model.speakerDevices.prefix(while: \.isAirPlay).count
+                ? model.speakerDevices.prefix(while: \.isTransientAirPlay).count
                 : 0
             session.update(
                 hovered: hovered,

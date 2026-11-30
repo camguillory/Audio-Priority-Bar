@@ -2334,6 +2334,96 @@ func startupKeepsAnActiveAirPlayOutputAndNeverAutoSelectsAnIdleOne() {
 
 @Test
 @MainActor
+func airPlayScreenFollowsPriorityListWhileAllowingExplicitPicks() {
+    // Reproduces #113 on macOS 26.7.3: "TV" [<MAC>-30876358198375-screen]
+    // arrives with transport 'airp' and the default output already on it while
+    // Bluetooth headphones are connected.
+    let defaults = isolatedDefaults()
+    let speaker = output(1, "BuiltInSpeakerDevice", "MacBook Air Speakers")
+    var headphones = output(2, "CC-DD-EE-FF-00-11:output", "Bose the 3rd")
+    headphones.declaredCategory = .headphone
+    let tvSession1 = AudioDevice(
+        platformID: 3,
+        uid: "AA:BB:CC:DD:EE:FF-30876358198375-screen",
+        name: "TV",
+        role: .output,
+        declaredCategory: .speaker,
+        transportType: kAudioDeviceTransportTypeAirPlay
+    )
+    var isPicking = false
+    var clock: TimeInterval = 100
+    let audio = FakeAudio()
+    audio.catalog = [speaker, headphones]
+    audio.defaults[.output] = headphones.platformID
+    let model = testModel(audio: audio, defaults: defaults, isUserPicking: { isPicking })
+    model.uptime = { clock }
+    model.start()
+    audio.selections.removeAll()
+
+    // Device-list callback first, then default-change callback (#113's log order).
+    audio.catalog.append(tvSession1)
+    audio.defaults[.output] = tvSession1.platformID
+    model.handleDevicesChanged()
+    model.handleDefaultChanged(.output)
+
+    #expect(model.currentOutputID == headphones.platformID)
+    #expect(model.keptPicks[.output] == nil)
+    #expect(model.speakerDevices == [speaker, tvSession1])
+    #expect(model.dropDevice(tvSession1.id, into: .speaker, at: 0))
+    #expect(model.speakerDevices == [tvSession1, speaker])
+    #expect(model.dropDevice(speaker.id, into: .speaker, at: 0))
+    #expect(model.speakerDevices == [speaker, tvSession1])
+
+    audio.catalog.removeAll { $0.uid == tvSession1.uid }
+    model.handleDevicesChanged()
+
+    // Reverse callback order on a second session with a new session number:
+    // merges into the ranked row rather than accumulating a duplicate.
+    let tvSession2 = AudioDevice(
+        platformID: 4,
+        uid: "AA:BB:CC:DD:EE:FF-30876399999999-screen",
+        name: "TV",
+        role: .output,
+        declaredCategory: .speaker,
+        transportType: kAudioDeviceTransportTypeAirPlay
+    )
+    clock += 10
+    audio.catalog.append(tvSession2)
+    audio.defaults[.output] = tvSession2.platformID
+    model.handleDefaultChanged(.output)
+    model.handleDevicesChanged()
+
+    #expect(model.currentOutputID == headphones.platformID)
+    #expect(model.keptPicks[.output] == nil)
+    model.showAll = true
+    model.handleDevicesChanged()
+    #expect(model.speakerDevices == [speaker, tvSession2])
+    model.showAll = false
+    model.handleDevicesChanged()
+
+    // With headphones gone, the higher-ranked MacBook speaker wins over the TV.
+    audio.catalog.removeAll { $0.uid == headphones.uid }
+    model.handleDevicesChanged()
+    #expect(model.currentOutputID == speaker.platformID)
+
+    // Clicking the TV in the panel or picking it in Control Center still holds it.
+    model.activate(tvSession2)
+    #expect(model.currentOutputID == tvSession2.platformID)
+    #expect(model.keptPicks[.output] == tvSession2.uid)
+
+    model.activate(speaker)
+    #expect(model.keptPicks[.output] == nil)
+
+    clock += 10
+    isPicking = true
+    audio.defaults[.output] = tvSession2.platformID
+    model.handleDefaultChanged(.output)
+    #expect(model.currentOutputID == tvSession2.platformID)
+    #expect(model.keptPicks[.output] == tvSession2.uid)
+}
+
+@Test
+@MainActor
 func firstMultiOutputPickInControlCenterStaysWhileBackgroundVirtualInstallDoesNot() {
     let defaults = isolatedDefaults()
     let speaker = output(1, "speaker", "MacBook Pro Speakers")

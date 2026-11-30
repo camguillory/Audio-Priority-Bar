@@ -278,7 +278,7 @@ final class StatusItemController: NSObject, NSWindowDelegate {
             guard let item = model.keyboardItem, items.contains(item) else { return false }
             if case .device(let id) = item {
                 guard key == .right,
-                      model.listedDevices.first(where: { $0.id == id })?.isAirPlay != true else {
+                      model.listedDevices.first(where: { $0.id == id })?.isTransientAirPlay != true else {
                     return false
                 }
                 DebugLog.shared.write("keyboard: opened the actions menu of \(item)")

@@ -902,6 +902,123 @@ func transientAirPlaySessionsDoNotAccumulateInKnownDevicesOrPriorities() throws 
 }
 
 @Test
+func airPlayScreenOutputsKeepTheirRankAndCollapseEarlierSessions() throws {
+    try withDefaults { defaults in
+        // Pre-2.13.2 rows for "TV" [<MAC>-<session>-screen] (macOS 26.7.3)
+        // were saved with `followsPortChanges == false` and accumulated across
+        // sessions.
+        let legacyRows: [[String: Any]] = [
+            [
+                "uid": "AA:BB:CC:DD:EE:FF-10000000000001-screen",
+                "name": "TV",
+                "isInput": false,
+                "lastSeen": 1_000.0,
+                "declaredCategory": "speaker",
+                "followsPortChanges": false,
+            ],
+            [
+                "uid": "AA:BB:CC:DD:EE:FF-20000000000002-screen",
+                "name": "TV",
+                "isInput": false,
+                "lastSeen": 2_000.0,
+                "declaredCategory": "speaker",
+                "followsPortChanges": false,
+            ],
+        ]
+        defaults.set(try JSONSerialization.data(withJSONObject: legacyRows), forKey: "knownDevices")
+        defaults.set(
+            ["BuiltInSpeakerDevice", "AA:BB:CC:DD:EE:FF-20000000000002-screen"],
+            forKey: "speakerPriorities"
+        )
+
+        let store = PriorityStore(defaults: defaults)
+        let speakers = device("BuiltInSpeakerDevice", name: "MacBook Air Speakers")
+        let tvSession3 = AudioDevice(
+            platformID: 3,
+            uid: "AA:BB:CC:DD:EE:FF-30876358198375-screen",
+            name: "TV",
+            role: .output,
+            declaredCategory: .speaker,
+            transportType: 0x6169_7270
+        )
+        let transientAudio = AudioDevice(
+            platformID: 4,
+            uid: "8A40E1D2-1-Audio",
+            name: "AirPlay",
+            role: .output,
+            transportType: 0x6169_7270
+        )
+
+        #expect(tvSession3.isAirPlay)
+        #expect(tvSession3.isAirPlayScreen)
+        #expect(!tvSession3.isTransientAirPlay)
+        #expect(transientAudio.isTransientAirPlay)
+
+        store.remember([speakers, tvSession3, transientAudio])
+        #expect(store.knownDevices.map(\.uid) == [tvSession3.uid, speakers.uid])
+        #expect(store.sorted([tvSession3, speakers, transientAudio], category: .speaker)
+            == [transientAudio, speakers, tvSession3])
+        #expect(store.currentUID(
+            for: "AA:BB:CC:DD:EE:FF-10000000000001-screen",
+            role: .output
+        ) == tvSession3.uid)
+        let storedTV = try #require(store.storedDevice(uid: tvSession3.uid, role: .output))
+        #expect(storedTV.disconnectedDevice().transportCode == "airp")
+        #expect(!storedTV.disconnectedDevice().isTransientAirPlay)
+
+        store.setNeverUse(tvSession3, true)
+        store.hide(tvSession3, in: .speaker)
+        store.setCategory(.headphone, for: tvSession3)
+        #expect(store.isNeverUse(tvSession3))
+        #expect(store.isHidden(tvSession3, in: .speaker))
+        #expect(store.category(for: tvSession3) == .headphone)
+
+        // An overlapping read during a display-mode handoff waits until the
+        // outgoing session leaves rather than marking the MAC ambiguous.
+        let tvSession4 = AudioDevice(
+            platformID: 5,
+            uid: "aa-bb-cc-dd-ee-ff-40000000000004-screen",
+            name: "TV",
+            role: .output,
+            declaredCategory: .speaker,
+            transportType: 0x6169_7270
+        )
+        store.remember([speakers, tvSession3, tvSession4])
+        #expect(defaults.stringArray(forKey: "ambiguousPortFamilies") == nil)
+        store.remember([speakers, tvSession4])
+        #expect(store.knownDevices.map(\.uid).sorted() == [speakers.uid, tvSession4.uid].sorted())
+        #expect(store.isNeverUse(tvSession4))
+        #expect(store.isHidden(tvSession4, in: .speaker))
+        #expect(store.category(for: tvSession4) == .headphone)
+        #expect(store.currentUID(for: tvSession3.uid, role: .output) == tvSession4.uid)
+        let encoded = String(
+            decoding: try #require(defaults.data(forKey: "knownDevices")),
+            as: UTF8.self
+        )
+        #expect(!encoded.contains("previousUIDs"))
+
+        store.forget(uid: tvSession4.uid, role: .output)
+        #expect(defaults.stringArray(forKey: "forgottenPairedDevices") ?? [] == [])
+
+        for malformed in [
+            "00:00:00:00:00:00-123-screen",
+            "AA:BB:CC:DD:EE:FF-+123-screen",
+            "AA:BB-CC:DD:EE:FF-123-screen",
+        ] {
+            let candidate = AudioDevice(
+                platformID: 9,
+                uid: malformed,
+                name: "TV",
+                role: .output,
+                transportType: 0x6169_7270
+            )
+            #expect(!candidate.isAirPlayScreen)
+            #expect(candidate.isTransientAirPlay)
+        }
+    }
+}
+
+@Test
 func categoryPrefersTheDeviceClaimOverNameKeywords() throws {
     try withDefaults { defaults in
         let store = PriorityStore(defaults: defaults)

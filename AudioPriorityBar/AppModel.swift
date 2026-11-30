@@ -288,7 +288,7 @@ final class AppModel {
         refreshVolume()
         battery.refresh()
         if !isManualMode {
-            if let output = currentOutputDevice, output.isAirPlay {
+            if let output = currentOutputDevice, output.isTransientAirPlay {
                 keepPick(output.uid, for: .output)
             }
             applyHighestPriorityDevices()
@@ -495,16 +495,16 @@ final class AppModel {
         }
     }
 
-    /// An AirPlay route, or a virtual output such as Multi-Output picked while
-    /// Control Center or Sound Settings is open, is the user's choice even
-    /// when CoreAudio creates the device at the same moment, and any audio
-    /// callback can be the first to refresh and see it.
+    /// An audio-only AirPlay route, or a virtual output such as Multi-Output
+    /// picked while Control Center or Sound Settings is open, is the user's
+    /// choice even when CoreAudio creates the device at the same moment, and
+    /// any audio callback can be the first to refresh and see it.
     @discardableResult
     private func keepOutsideOutputPickIfMoved(from previousUIDs: [DeviceRole: String]) -> Bool {
         guard hasStarted, !isManualMode,
               previousUIDs[.output] != currentUIDs[.output],
               let output = currentOutputDevice,
-              output.isAirPlay || (output.isVirtual && isUserPicking()) else {
+              output.isTransientAirPlay || (output.isVirtual && isUserPicking()) else {
             return false
         }
         keepPick(output.uid, for: .output)
@@ -1292,7 +1292,7 @@ final class AppModel {
         for device in headphoneDevices + speakerDevices {
             let category = store.category(for: device)
             guard device.isConnected,
-                  !device.isAirPlay,
+                  !device.isTransientAirPlay,
                   !store.isHidden(device, in: category) else { continue }
             if store.isNeverUse(device) {
                 skipped = skipped ?? SkippedOutput(

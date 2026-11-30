@@ -195,8 +195,9 @@ New HDMI and DisplayPort outputs start hidden; showing one is permanent, and
 The active device always stays listed, even when hidden.
 
 A monitor with a unique display UUID keeps its priority and visibility when
-its port suffix changes. USB audio devices keep those choices after a move
-when the app has verified that their IDs come from the USB port. Generic HDMI
+its port suffix changes, and AirPlay Screen Mirroring outputs keep their
+priority and overrides across sessions. USB audio devices keep those choices
+after a move when the app has verified that their IDs come from the USB port. Generic HDMI
 outputs with an all-zero UUID keep separate entries. If two matching devices
 appear together, each keeps its current settings and future changes apply to
 its exact device ID. Two identical devices used only one at a time can look
