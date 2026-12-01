@@ -121,6 +121,7 @@ enum CoreAudioEvent: Sendable {
     case serviceRestarted
     case defaultChanged(DeviceRole)
     case muteOrVolumeChanged
+    case processesChanged
 }
 
 final class CoreAudioCallbackGate: @unchecked Sendable {

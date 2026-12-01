@@ -41,6 +41,9 @@ public final class PriorityStore {
         static let activePriorityProfile = "activePriorityProfile"
         static let profileBeforeFocus = "profileBeforeFocus"
         static let acknowledgedVersion = "acknowledgedVersion"
+        static let appAudioLevels = "appAudioLevels"
+        static let displaySoftwareLevels = "displaySoftwareLevels"
+        static let callDucking = "callDucking"
     }
 
     /// Marks a microphone muted through its mute property rather than by
@@ -255,6 +258,14 @@ public final class PriorityStore {
             values[uid] = chosen
             defaults.set(values, forKey: key)
         }
+        if !isInput {
+            var levels = displaySoftwareLevels
+            if let chosen = ([uid] + ids).compactMap({ levels[$0] }).first {
+                for old in ids { levels.removeValue(forKey: old) }
+                levels[uid] = chosen
+                saveLevels(levels, forKey: Key.displaySoftwareLevels)
+            }
+        }
     }
 
     /// A Bluetooth device forgotten while off stays out of the panel, though
@@ -293,6 +304,7 @@ public final class PriorityStore {
             var categories = defaults.dictionary(forKey: Key.categories) ?? [:]
             categories.removeValue(forKey: uid)
             defaults.set(categories, forKey: Key.categories)
+            setDisplaySoftwareLevel(AppAudioLevel(), for: uid)
             // Forgetting clears every saved choice, so a display seen again
             // afterwards is genuinely new and gets the default once more.
             remove(uid, from: Key.displayDefaultsApplied)
@@ -881,6 +893,72 @@ extension PriorityStore {
             return profile
         }
         saveProfiles(stripped, active: activeProfileID)
+    }
+
+    /// Saved non-neutral per-app levels keyed by bundle identifier.
+    public var appAudioLevels: [String: AppAudioLevel] {
+        decodedLevels(forKey: Key.appAudioLevels)
+    }
+
+    public func appAudioLevel(for appID: String) -> AppAudioLevel {
+        appAudioLevels[appID] ?? AppAudioLevel()
+    }
+
+    public func setAppAudioLevel(_ level: AppAudioLevel, for appID: String) {
+        var levels = appAudioLevels
+        if level.isNeutral {
+            levels.removeValue(forKey: appID)
+        } else {
+            levels[appID] = level
+        }
+        saveLevels(levels, forKey: Key.appAudioLevels)
+    }
+
+    /// Saved non-neutral software volume levels for outputs without hardware
+    /// volume control (HDMI, DisplayPort), keyed by device UID.
+    public var displaySoftwareLevels: [String: AppAudioLevel] {
+        decodedLevels(forKey: Key.displaySoftwareLevels)
+    }
+
+    public func displaySoftwareLevel(for uid: String) -> AppAudioLevel {
+        displaySoftwareLevels[uid] ?? AppAudioLevel()
+    }
+
+    public func setDisplaySoftwareLevel(_ level: AppAudioLevel, for uid: String) {
+        var levels = displaySoftwareLevels
+        if level.isNeutral {
+            levels.removeValue(forKey: uid)
+        } else {
+            levels[uid] = level
+        }
+        saveLevels(levels, forKey: Key.displaySoftwareLevels)
+    }
+
+    public var callDucking: CallDuckingConfig {
+        get {
+            defaults.data(forKey: Key.callDucking)
+                .flatMap { try? JSONDecoder().decode(CallDuckingConfig.self, from: $0) }
+                ?? CallDuckingConfig()
+        }
+        set {
+            if let data = try? JSONEncoder().encode(newValue) {
+                defaults.set(data, forKey: Key.callDucking)
+            }
+        }
+    }
+
+    private func decodedLevels(forKey key: String) -> [String: AppAudioLevel] {
+        defaults.data(forKey: key)
+            .flatMap { try? JSONDecoder().decode([String: AppAudioLevel].self, from: $0) }
+            ?? [:]
+    }
+
+    private func saveLevels(_ levels: [String: AppAudioLevel], forKey key: String) {
+        if levels.isEmpty {
+            defaults.removeObject(forKey: key)
+        } else if let data = try? JSONEncoder().encode(levels) {
+            defaults.set(data, forKey: key)
+        }
     }
 
     /// `name` trimmed, or "Profile" when empty, with a number added when

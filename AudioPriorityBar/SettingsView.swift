@@ -3,6 +3,7 @@ import AudioPriorityCore
 import KeyboardShortcuts
 import ServiceManagement
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// The tabs of the Settings window, in toolbar order.
 enum SettingsPane: CaseIterable {
@@ -459,6 +460,104 @@ struct SettingsView: View {
                 Text("For calls in apps that don't signal one, such as Meet or Teams in a browser.")
             }
         }
+
+        if model.taps.isSupported {
+            callDuckingSection
+        }
+    }
+
+    private static let duckingLevelPresets: [(label: String, value: Float)] = [
+        ("Mute (0%)", 0),
+        ("10%", 0.1),
+        ("20%", 0.2),
+        ("30%", 0.3),
+        ("50%", 0.5),
+    ]
+
+    @ViewBuilder private var callDuckingSection: some View {
+        Section("Call ducking") {
+            Toggle(isOn: Binding(
+                get: { model.callDucking.isEnabled },
+                set: {
+                    var config = model.callDucking
+                    config.isEnabled = $0
+                    model.setCallDucking(config)
+                }
+            )) {
+                Text("Lower other apps during calls")
+                Text("Reduces their volume while a microphone is in use, and restores them when it ends.")
+            }
+
+            if model.callDucking.isEnabled {
+                Picker("Reduce to", selection: Binding(
+                    get: { model.callDucking.level },
+                    set: {
+                        var config = model.callDucking
+                        config.level = $0
+                        model.setCallDucking(config)
+                    }
+                )) {
+                    ForEach(Self.duckingLevelPresets, id: \.value) { preset in
+                        Text(preset.label).tag(preset.value)
+                    }
+                }
+
+                Picker("Apps to lower", selection: Binding(
+                    get: { model.callDucking.scope },
+                    set: {
+                        var config = model.callDucking
+                        config.scope = $0
+                        model.setCallDucking(config)
+                    }
+                )) {
+                    Text("All other apps").tag(CallDuckingScope.allOtherApps)
+                    Text("Chosen apps").tag(CallDuckingScope.chosenApps)
+                }
+
+                if model.callDucking.scope == .chosenApps {
+                    ForEach(duckingCandidateApps, id: \.id) { entry in
+                        Toggle(entry.name, isOn: Binding(
+                            get: { model.callDucking.chosenAppIDs.contains(entry.id) },
+                            set: { _ in model.toggleDuckingApp(entry.id) }
+                        ))
+                    }
+                    Button("Choose App…") { pickDuckingApp() }
+                }
+            }
+        }
+    }
+
+    private var duckingCandidateApps: [(id: String, name: String)] {
+        var names: [String: String] = [:]
+        for app in model.playingApps {
+            names[app.id] = app.name
+        }
+        for id in model.callDucking.chosenAppIDs where names[id] == nil {
+            if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: id) {
+                names[id] = FileManager.default.displayName(atPath: url.path)
+            } else {
+                names[id] = id
+            }
+        }
+        return names
+            .map { (id: $0.key, name: $0.value) }
+            .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+    }
+
+    private func pickDuckingApp() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.application]
+        panel.allowsMultipleSelection = false
+        panel.canChooseDirectories = false
+        panel.directoryURL = URL(fileURLWithPath: "/Applications")
+        guard panel.runModal() == .OK,
+              let url = panel.url,
+              let bundleID = Bundle(url: url)?.bundleIdentifier else {
+            return
+        }
+        var config = model.callDucking
+        config.chosenAppIDs.insert(bundleID)
+        model.setCallDucking(config)
     }
 }
 

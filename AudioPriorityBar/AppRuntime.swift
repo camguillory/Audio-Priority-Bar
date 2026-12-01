@@ -59,12 +59,34 @@ final class AppRuntime {
     let updates: UpdateChecker
     private let audioObserver: CoreAudioObserver
     private let jabra: JabraHIDMonitor
+    private let tapEngine: AnyObject?
 
     init() {
         let audioObserver = CoreAudioObserver()
         let jabra = JabraHIDMonitor()
         self.audioObserver = audioObserver
         self.jabra = jabra
+        let tapOps: TapOperations
+        if #available(macOS 14.2, *) {
+            let engine = ProcessTapEngine()
+            self.tapEngine = engine
+            tapOps = TapOperations(
+                isSupported: true,
+                discoverPlayingApps: {
+                    let discovery = engine.discoverPlayingApps()
+                    return (discovery.playingApps, discovery.selfProcessObjectID)
+                },
+                apply: { plan, outputUID in
+                    engine.apply(plan: plan, outputUID: outputUID)
+                },
+                stopAll: {
+                    engine.stopAll()
+                }
+            )
+        } else {
+            self.tapEngine = nil
+            tapOps = TapOperations()
+        }
         model = AppModel(
             store: PriorityStore(),
             audio: AudioOperations(
@@ -93,6 +115,7 @@ final class AppRuntime {
                 setRecording: { jabra.setRecording($0, for: $1) },
                 refreshHeadsetControls: { jabra.refreshHeadsetControls() }
             ),
+            taps: tapOps,
             battery: BluetoothBatteryMonitor(),
             version: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "",
             isUserPicking: SystemSoundPicker.isInUse
@@ -109,6 +132,9 @@ final class AppRuntime {
         }
         audioObserver.onMuteOrVolumeChanged = { [weak model] in
             model?.handleMuteOrVolumeChanged()
+        }
+        audioObserver.onProcessesChanged = { [weak model] in
+            model?.handleProcessesChanged()
         }
         jabra.onLinkChange = { [weak model] in
             model?.handleLinkChanged()

@@ -73,12 +73,14 @@ func testModel(
     defaults: UserDefaults,
     usable: @escaping (AudioDevice) -> Bool = { _ in true },
     state: @escaping (AudioDevice) -> LinkState? = { _ in nil },
+    taps: TapOperations = TapOperations(),
     isUserPicking: @escaping () -> Bool = { false }
 ) -> AppModel {
     AppModel(
         store: PriorityStore(defaults: defaults),
         audio: audio.operations,
         link: LinkOperations(isUsable: usable, state: state),
+        taps: taps,
         isUserPicking: isUserPicking
     )
 }
@@ -2466,4 +2468,286 @@ func firstMultiOutputPickInControlCenterStaysWhileBackgroundVirtualInstallDoesNo
     model.handleDefaultChanged(.output)
     #expect(model.currentOutputID == stacked.platformID)
     #expect(model.keptPicks[.output] == stacked.uid)
+}
+
+@Test
+@MainActor
+func displayWithoutHardwareVolumeUsesSoftwareSliderAndClearsTapWhenSwitchingAway() {
+    let defaults = isolatedDefaults()
+    let hdmi = AudioDevice(
+        platformID: 1,
+        uid: "hdmi-display",
+        name: "Dell U2518D",
+        role: .output,
+        transportType: kAudioDeviceTransportTypeHDMI
+    )
+    let headphones = AudioDevice(
+        platformID: 2,
+        uid: "headphones",
+        name: "Studio Headphones",
+        role: .output,
+        declaredCategory: .headphone
+    )
+    let audio = FakeAudio()
+    audio.catalog = [hdmi]
+    audio.defaults[.output] = hdmi.platformID
+    audio.volume = nil
+    audio.noMuteProperty = [hdmi.platformID]
+
+    var applied: [(TapPlan, String)] = []
+    let taps = TapOperations(
+        isSupported: true,
+        discoverPlayingApps: { ([], 99) },
+        apply: { applied.append(($0, $1)) },
+        stopAll: {}
+    )
+    let model = testModel(audio: audio, defaults: defaults, taps: taps)
+    model.hideNewDisplayOutputs = false
+    model.start()
+
+    #expect(model.usesSoftwareOutputVolume)
+    #expect(model.isVolumeControllable)
+    #expect(model.isOutputMutable)
+    #expect(model.volume == 1)
+    #expect(applied.last?.0.isEmpty == true)
+
+    model.setVolume(0.45)
+    #expect(model.volume == 0.45)
+    #expect(applied.last?.0.globalGain == 0.45)
+    #expect(applied.last?.0.globalExcludedProcessObjectIDs == [99])
+    #expect(applied.last?.1 == hdmi.uid)
+
+    model.setOutputMuted(true)
+    #expect(model.isActiveOutputMuted)
+    #expect(applied.last?.0.globalGain == 0)
+
+    model.setVolume(0.6)
+    #expect(!model.isActiveOutputMuted)
+    #expect(applied.last?.0.globalGain == 0.6)
+
+    // Connecting headphones with hardware volume tears down the display tap.
+    audio.catalog.append(headphones)
+    audio.volume = 0.8
+    model.handleDevicesChanged()
+    #expect(model.currentOutputID == headphones.platformID)
+    #expect(!model.usesSoftwareOutputVolume)
+    #expect(model.volume == 0.8)
+    #expect(applied.last?.0.isEmpty == true)
+}
+
+@Test
+@MainActor
+func transientAirPlayWithoutHardwareVolumeDoesNotUseSoftwareTap() {
+    let defaults = isolatedDefaults()
+    let airplay = AudioDevice(
+        platformID: 1,
+        uid: "ABCD-1-Audio",
+        name: "AirPlay",
+        role: .output,
+        transportType: kAudioDeviceTransportTypeAirPlay
+    )
+    let audio = FakeAudio()
+    audio.catalog = [airplay]
+    audio.defaults[.output] = airplay.platformID
+    audio.volume = nil
+    audio.noMuteProperty = [airplay.platformID]
+
+    var applied: [TapPlan] = []
+    let taps = TapOperations(
+        isSupported: true,
+        discoverPlayingApps: { ([], 99) },
+        apply: { plan, _ in applied.append(plan) },
+        stopAll: {}
+    )
+    let model = testModel(audio: audio, defaults: defaults, taps: taps)
+    model.start()
+
+    #expect(!model.usesSoftwareOutputVolume)
+    #expect(!model.isVolumeControllable)
+    #expect(applied.last?.isEmpty == true)
+}
+
+@Test
+@MainActor
+func perAppVolumeTapsOnlyLoweredAppAndReattachesWhenPlaybackResumes() {
+    let defaults = isolatedDefaults()
+    let speaker = output(1, "speaker", "MacBook Pro Speakers")
+    let audio = FakeAudio()
+    audio.catalog = [speaker]
+    audio.defaults[.output] = speaker.platformID
+    audio.volume = 0.7
+
+    let spotify = PlayingApp(id: "com.spotify.client", name: "Spotify", processObjectIDs: [501, 502])
+    let music = PlayingApp(id: "com.apple.Music", name: "Music", processObjectIDs: [503])
+    var liveApps = [spotify, music]
+    var applied: [TapPlan] = []
+    let taps = TapOperations(
+        isSupported: true,
+        discoverPlayingApps: { (liveApps, 99) },
+        apply: { plan, _ in applied.append(plan) },
+        stopAll: {}
+    )
+
+    let model = testModel(audio: audio, defaults: defaults, taps: taps)
+    model.start()
+
+    // Sorted alphabetically and zero taps while everything is at 100%.
+    #expect(model.playingApps.map(\.name) == ["Music", "Spotify"])
+    #expect(applied.last?.isEmpty == true)
+
+    // Lowering Spotify taps only Spotify; Music remains untouched.
+    model.setAppVolume(0.35, for: spotify.id)
+    #expect(applied.last?.appTaps == [
+        AppTapTarget(appID: spotify.id, processObjectIDs: [501, 502], gain: 0.35),
+    ])
+
+    // Muting Spotify sets gain to 0; moving slider above 0 unmutes automatically.
+    model.setAppMuted(true, for: spotify.id)
+    #expect(model.appAudioLevel(for: spotify.id).isMuted)
+    #expect(applied.last?.appTaps.first?.gain == 0)
+
+    model.setAppVolume(0.5, for: spotify.id)
+    #expect(!model.appAudioLevel(for: spotify.id).isMuted)
+    #expect(applied.last?.appTaps.first?.gain == 0.5)
+
+    // When Spotify stops playing, its tap tears down; when it returns, its saved
+    // 50% level reattaches automatically.
+    liveApps = [music]
+    model.handleProcessesChanged()
+    #expect(applied.last?.isEmpty == true)
+
+    liveApps = [music, spotify]
+    model.handleProcessesChanged()
+    #expect(applied.last?.appTaps == [
+        AppTapTarget(appID: spotify.id, processObjectIDs: [501, 502], gain: 0.5),
+    ])
+
+    // Returning Spotify to 100% tears down the tap again.
+    model.setAppVolume(1, for: spotify.id)
+    #expect(applied.last?.isEmpty == true)
+}
+
+@Test
+@MainActor
+func callDuckingLowersOtherAppsWhileRecordingAndRestoresWhenStopped() {
+    let defaults = isolatedDefaults()
+    let mic = input(1, "mic", "MacBook Pro Microphone")
+    let speaker = output(2, "speaker", "MacBook Pro Speakers")
+    let audio = FakeAudio()
+    audio.catalog = [mic, speaker]
+    audio.defaults = [.input: mic.platformID, .output: speaker.platformID]
+    audio.volume = 0.7
+
+    let zoom = PlayingApp(id: "us.zoom.xos", name: "Zoom", processObjectIDs: [601], isRecordingInput: true)
+    let spotify = PlayingApp(id: "com.spotify.client", name: "Spotify", processObjectIDs: [602], isRecordingInput: false)
+    var applied: [TapPlan] = []
+    let taps = TapOperations(
+        isSupported: true,
+        discoverPlayingApps: { ([zoom, spotify], 99) },
+        apply: { plan, _ in applied.append(plan) },
+        stopAll: {}
+    )
+
+    let model = testModel(audio: audio, defaults: defaults, taps: taps)
+    model.duckingReleaseDelay = .zero
+    model.start()
+    model.setCallDucking(CallDuckingConfig(isEnabled: true, level: 0.2, scope: .allOtherApps))
+    #expect(applied.last?.isEmpty == true)
+
+    // Recording starts: Zoom (recording) stays untouched, Spotify ducks to 20%.
+    audio.running.insert(mic.platformID)
+    model.refreshMute()
+    #expect(model.isDuckingActive)
+    #expect(applied.last?.appTaps == [
+        AppTapTarget(appID: spotify.id, processObjectIDs: [602], gain: 0.2),
+    ])
+
+    // Recording stops: ducking releases and Spotify returns to untouched (0 taps).
+    audio.running.remove(mic.platformID)
+    model.refreshMute()
+    #expect(!model.isDuckingActive)
+    #expect(applied.last?.isEmpty == true)
+}
+
+@Test
+@MainActor
+func callDuckingChosenAppsModeOnlyLowersSelectedApps() {
+    let defaults = isolatedDefaults()
+    let mic = input(1, "mic", "MacBook Pro Microphone")
+    let speaker = output(2, "speaker", "MacBook Pro Speakers")
+    let audio = FakeAudio()
+    audio.catalog = [mic, speaker]
+    audio.defaults = [.input: mic.platformID, .output: speaker.platformID]
+    audio.volume = 0.7
+
+    let music = PlayingApp(id: "com.apple.Music", name: "Music", processObjectIDs: [701])
+    let safari = PlayingApp(id: "com.apple.Safari", name: "Safari", processObjectIDs: [702])
+    var applied: [TapPlan] = []
+    let taps = TapOperations(
+        isSupported: true,
+        discoverPlayingApps: { ([music, safari], 99) },
+        apply: { plan, _ in applied.append(plan) },
+        stopAll: {}
+    )
+
+    let model = testModel(audio: audio, defaults: defaults, taps: taps)
+    model.duckingReleaseDelay = .zero
+    model.start()
+    model.setCallDucking(CallDuckingConfig(
+        isEnabled: true,
+        level: 0.25,
+        scope: .chosenApps,
+        chosenAppIDs: [music.id]
+    ))
+
+    audio.running.insert(mic.platformID)
+    model.refreshMute()
+    #expect(applied.last?.appTaps == [
+        AppTapTarget(appID: music.id, processObjectIDs: [701], gain: 0.25),
+    ])
+
+    // Removing Music from chosen apps clears the ducking tap immediately.
+    model.toggleDuckingApp(music.id)
+    #expect(applied.last?.isEmpty == true)
+}
+
+@Test
+@MainActor
+func helperProcessPathResolvesToOutermostAppBundle() {
+    guard #available(macOS 14.2, *) else { return }
+    let helper = URL(
+        fileURLWithPath: "/Applications/Google Chrome.app/Contents/Frameworks/Google Chrome Framework.framework/Versions/159.0/Helpers/Google Chrome Helper.app"
+    )
+    let resolved = ProcessTapEngine.outermostAppBundleURL(for: helper)
+    #expect(resolved?.path == "/Applications/Google Chrome.app")
+}
+
+@Test
+@MainActor
+func webKitXPCNameResolvesToLongestMatchingHostApp() {
+    guard #available(macOS 14.2, *) else { return }
+    let candidates = [
+        ("com.apple.Safari", "Safari"),
+        ("com.apple.SafariTechnologyPreview", "Safari Technology Preview"),
+        ("com.google.drivefs", "Google Drive"),
+        ("com.example.Saf", "Saf"),
+    ]
+    let safari = ProcessTapEngine.matchHostApp(
+        xpcName: "Safari Graphics and Media",
+        candidates: candidates
+    )
+    #expect(safari?.bundleIdentifier == "com.apple.Safari")
+
+    let stp = ProcessTapEngine.matchHostApp(
+        xpcName: "Safari Technology Preview Graphics and Media",
+        candidates: candidates
+    )
+    #expect(stp?.bundleIdentifier == "com.apple.SafariTechnologyPreview")
+
+    // Observed live on macOS 27.2 for com.apple.WebKit.GPU.
+    let drive = ProcessTapEngine.matchHostApp(
+        xpcName: "Google Drive Graphics and Media",
+        candidates: candidates
+    )
+    #expect(drive?.bundleIdentifier == "com.google.drivefs")
 }

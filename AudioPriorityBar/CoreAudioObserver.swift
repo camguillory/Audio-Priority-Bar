@@ -7,9 +7,11 @@ final class CoreAudioObserver {
     var onDevicesChanged: (() -> Void)?
     var onDefaultChanged: ((DeviceRole) -> Void)?
     var onMuteOrVolumeChanged: (() -> Void)?
+    var onProcessesChanged: (() -> Void)?
 
     private var retryTask: Task<Void, Never>?
     private var shouldListen = false
+    private var isListeningToProcesses = false
 
     private lazy var callbackGate = CoreAudioCallbackGate { [weak self] event in
         Task { @MainActor [weak self] in
@@ -31,6 +33,7 @@ final class CoreAudioObserver {
         callbackGate.setActive(true)
         let started = listeners.start()
         if started {
+            addProcessListListener()
             retryTask?.cancel()
             retryTask = nil
         } else {
@@ -44,12 +47,15 @@ final class CoreAudioObserver {
         retryTask?.cancel()
         retryTask = nil
         callbackGate.setActive(false)
+        removeProcessListListener()
         listeners.stop()
     }
 
     private func rebindListeners() {
         guard shouldListen else { return }
+        removeProcessListListener()
         if listeners.restart() {
+            addProcessListListener()
             retryTask?.cancel()
             retryTask = nil
             onDevicesChanged?()
@@ -87,7 +93,38 @@ final class CoreAudioObserver {
             onDefaultChanged?(role)
         case .muteOrVolumeChanged:
             onMuteOrVolumeChanged?()
+        case .processesChanged:
+            onProcessesChanged?()
         }
+    }
+
+    private func addProcessListListener() {
+        guard #available(macOS 14.2, *), !isListeningToProcesses else { return }
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyProcessObjectList,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        if AudioObjectAddPropertyListener(
+            AudioObjectID(kAudioObjectSystemObject), &address,
+            Self.processesProc, callbackContext
+        ) == noErr {
+            isListeningToProcesses = true
+        }
+    }
+
+    private func removeProcessListListener() {
+        guard #available(macOS 14.2, *), isListeningToProcesses else { return }
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyProcessObjectList,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        AudioObjectRemovePropertyListener(
+            AudioObjectID(kAudioObjectSystemObject), &address,
+            Self.processesProc, callbackContext
+        )
+        isListeningToProcesses = false
     }
 
     private func addSystemListener(_ listener: SystemListener) -> Bool {
@@ -236,6 +273,12 @@ final class CoreAudioObserver {
     private static let muteVolumeProc: AudioObjectPropertyListenerProc = {
         _, _, _, context in
         gate(context)?.send(.muteOrVolumeChanged)
+        return noErr
+    }
+
+    private static let processesProc: AudioObjectPropertyListenerProc = {
+        _, _, _, context in
+        gate(context)?.send(.processesChanged)
         return noErr
     }
 }

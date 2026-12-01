@@ -212,6 +212,11 @@ struct PanelView: View {
                 }
             }
 
+            if model.taps.isSupported, !model.playingApps.isEmpty {
+                Divider().padding(.horizontal, 12)
+                PlayingAppsSection(model: model)
+            }
+
             Divider().padding(.horizontal, 12)
             Footer(
                 model: model,
@@ -471,6 +476,144 @@ private struct LevelControl: View {
         if isMuted { values.insert("Muted", at: 0) }
         if let deviceName { values.append(deviceName) }
         return values.joined(separator: ", ")
+    }
+}
+
+/// Compact section listing apps currently outputting sound, with per-app
+/// mute and volume sliders backed by `ProcessTapEngine`.
+private struct PlayingAppsSection: View {
+    @Bindable var model: AppModel
+
+    private static let rowHeight: CGFloat = 34
+    private static let maxVisibleRows = 3
+
+    private var listHeight: CGFloat {
+        CGFloat(min(model.playingApps.count, Self.maxVisibleRows)) * Self.rowHeight
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text("Apps")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 12)
+                .padding(.top, 8)
+            ScrollView(
+                .vertical,
+                showsIndicators: model.playingApps.count > Self.maxVisibleRows
+            ) {
+                VStack(spacing: 2) {
+                    ForEach(model.playingApps) { app in
+                        let level = model.appAudioLevel(for: app.id)
+                        PlayingAppRow(
+                            app: app,
+                            level: level,
+                            toggleMute: { model.setAppMuted(!level.isMuted, for: app.id) },
+                            setLevel: { model.setAppVolume($0, for: app.id) }
+                        )
+                    }
+                }
+                .padding(.horizontal, 12)
+            }
+            .frame(height: listHeight)
+            .padding(.bottom, 8)
+        }
+    }
+}
+
+private struct PlayingAppRow: View {
+    let app: PlayingApp
+    let level: AppAudioLevel
+    let toggleMute: () -> Void
+    let setLevel: (Float) -> Void
+
+    @State private var isHoveringMute = false
+
+    private var appIcon: NSImage? {
+        if let running = NSRunningApplication.runningApplications(
+            withBundleIdentifier: app.id
+        ).first, let icon = running.icon {
+            return icon
+        }
+        if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: app.id) {
+            return NSWorkspace.shared.icon(forFile: url.path)
+        }
+        return nil
+    }
+
+    private var muteIcon: String {
+        if level.isMuted { return "speaker.slash.fill" }
+        switch level.volume {
+        case 0: return "speaker.fill"
+        case ..<0.33: return "speaker.wave.1.fill"
+        case ..<0.66: return "speaker.wave.2.fill"
+        default: return "speaker.wave.3.fill"
+        }
+    }
+
+    private var muteBackground: AnyShapeStyle {
+        level.isMuted
+            ? AnyShapeStyle(Color.red)
+            : AnyShapeStyle(Color.primary.opacity(isHoveringMute ? 0.24 : 0.16))
+    }
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Group {
+                if let icon = appIcon {
+                    Image(nsImage: icon)
+                        .resizable()
+                        .interpolation(.high)
+                } else {
+                    Image(systemName: "app.fill")
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .frame(width: 16, height: 16)
+            .accessibilityHidden(true)
+
+            Text(app.name)
+                .font(.callout)
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .frame(width: 96, alignment: .leading)
+                .help(app.name)
+
+            Button(action: toggleMute) {
+                Image(systemName: muteIcon)
+                    .font(.system(size: 10))
+                    .foregroundStyle(level.isMuted ? AnyShapeStyle(.white) : AnyShapeStyle(.primary))
+                    .frame(width: 22, height: 22)
+                    .background(
+                        Circle()
+                            .fill(muteBackground)
+                            .brightness(level.isMuted && isHoveringMute ? -0.12 : 0)
+                    )
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .onHover { isHoveringMute = $0 }
+            .help(level.isMuted ? "Unmute \(app.name)" : "Mute \(app.name)")
+            .accessibilityLabel(level.isMuted ? "Unmute \(app.name)" : "Mute \(app.name)")
+
+            Slider(
+                value: Binding(
+                    get: { Double(level.volume) },
+                    set: { setLevel(Float($0)) }
+                ),
+                in: 0...1
+            )
+            .controlSize(.small)
+            .opacity(level.isMuted ? 0.5 : 1)
+            .accessibilityLabel("\(app.name) volume")
+            .accessibilityValue(
+                level.isMuted ? "Muted" : "\(Int((level.volume * 100).rounded())) percent"
+            )
+        }
+        .frame(height: 32)
+        .background(ScrollWheelReceiver { delta in
+            setLevel(max(0, min(1, level.volume + Float(delta * 0.02))))
+        })
     }
 }
 
