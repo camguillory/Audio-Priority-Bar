@@ -24,6 +24,8 @@
     <true/>
     <key>NSBluetoothAlwaysUsageDescription</key>
     <string>Audio Priority Bar connects and disconnects the Bluetooth speakers and headphones you choose in its panel.</string>
+    <key>NSAudioCaptureUsageDescription</key>
+    <string>Audio Priority Bar adjusts the volume of individual apps, lowers them during calls, and controls displays without hardware volume.</string>
     <key>CFBundleURLTypes</key>
     <array>
         <dict>

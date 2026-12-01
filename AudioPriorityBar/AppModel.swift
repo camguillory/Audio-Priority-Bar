@@ -35,6 +35,14 @@ struct LinkOperations {
     var refreshHeadsetControls: () -> Void = {}
 }
 
+@MainActor
+struct TapOperations {
+    var isSupported: Bool = false
+    var discoverPlayingApps: () -> (apps: [PlayingApp], selfProcessObjectID: UInt32?) = { ([], nil) }
+    var apply: (TapPlan, String) -> Void = { _, _ in }
+    var stopAll: () -> Void = {}
+}
+
 enum OutputSkipReason: Equatable {
     case off
     case neverAutoSelect
@@ -104,6 +112,19 @@ final class AppModel {
     var currentOutputID: UInt32?
     var volume: Float = 0
     var isVolumeControllable = true
+    /// True when the current output has no hardware volume control and uses a
+    /// CoreAudio process tap to scale audio instead.
+    var usesSoftwareOutputVolume = false
+    /// Applications currently outputting audio (macOS 14.2+).
+    var playingApps: [PlayingApp] = []
+    /// Non-neutral saved per-app levels, mirrored from `store` for SwiftUI.
+    var appAudioLevels: [String: AppAudioLevel] = [:]
+    /// Call ducking settings, mirrored from `store` for SwiftUI.
+    var callDucking: CallDuckingConfig
+    /// Effective recording state for call ducking, debounced on release so
+    /// brief CoreAudio running-state flickers do not pump volume.
+    private(set) var isDuckingActive = false
+    var duckingReleaseDelay: Duration = .milliseconds(800)
     /// The current output has a settable mute property. Some, like TVs and
     /// audio interfaces, have neither a volume nor a mute.
     var isOutputMutable = true
@@ -178,6 +199,7 @@ final class AppModel {
     let store: PriorityStore
     let audio: AudioOperations
     let link: LinkOperations
+    let taps: TapOperations
     let battery: BluetoothBatteryMonitor
     private let reduceMotion: () -> Bool
     private var mutedRoles: Set<String> = []
@@ -239,6 +261,7 @@ final class AppModel {
     /// recording stops.
     private var declinedBusylights: Set<String> = []
     private var busylightTask: Task<Void, Never>?
+    private var duckingReleaseTask: Task<Void, Never>?
     /// A slider drag sets the level many times a second, so the log gets the
     /// level it settles on.
     var levelLogTasks: [DeviceRole: Task<Void, Never>] = [:]
@@ -247,6 +270,7 @@ final class AppModel {
         store: PriorityStore = PriorityStore(),
         audio: AudioOperations,
         link: LinkOperations,
+        taps: TapOperations = TapOperations(),
         battery: BluetoothBatteryMonitor = BluetoothBatteryMonitor(read: { nil }),
         version: String = "",
         reduceMotion: @escaping () -> Bool = {
@@ -257,6 +281,7 @@ final class AppModel {
         self.store = store
         self.audio = audio
         self.link = link
+        self.taps = taps
         self.battery = battery
         self.reduceMotion = reduceMotion
         self.isUserPicking = isUserPicking
@@ -272,6 +297,8 @@ final class AppModel {
         lightsBusylightWhileRecording = store.lightsBusylightWhileRecording
         outlinesMenuBarIcon = store.outlinesMenuBarIcon
         menuBarDevices = store.menuBarDevices
+        appAudioLevels = store.appAudioLevels
+        callDucking = store.callDucking
         showsMenuBarVolume = store.showsMenuBarVolume
         pulsesMutedMicrophone = store.pulsesMutedMicrophone
         redIconWhenManual = store.redIconWhenManual
@@ -309,6 +336,9 @@ final class AppModel {
         microphoneHoldResume = nil
         busylightTask?.cancel()
         busylightTask = nil
+        duckingReleaseTask?.cancel()
+        duckingReleaseTask = nil
+        isDuckingActive = false
         micFlashTimer?.invalidate()
         micFlashTimer = nil
         micFlashState = false
@@ -318,6 +348,7 @@ final class AppModel {
         }
         mutedInputUIDs = []
         isMicrophoneMuted = false
+        taps.stopAll()
         hasStarted = false
     }
 
@@ -894,13 +925,22 @@ final class AppModel {
 
     func refreshVolume() {
         if let current = audio.outputVolume() {
+            usesSoftwareOutputVolume = false
             volume = current
             isVolumeControllable = true
+        } else if taps.isSupported,
+                  let output = currentOutputDevice,
+                  !output.isTransientAirPlay {
+            usesSoftwareOutputVolume = true
+            volume = store.displaySoftwareLevel(for: output.uid).volume
+            isVolumeControllable = true
         } else {
+            usesSoftwareOutputVolume = false
             volume = 0
             isVolumeControllable = false
         }
-        isOutputMutable = currentOutputID.map { audio.canSetMute(.output, $0) } ?? false
+        isOutputMutable = usesSoftwareOutputVolume
+            || (currentOutputID.map { audio.canSetMute(.output, $0) } ?? false)
         if let id = currentInputID, let level = audio.inputVolume(id) {
             let uid = connectedUIDsByID[.input]?[id]
             let saved = uid.flatMap { store.appliedMicrophoneMutes[$0] }
@@ -913,6 +953,76 @@ final class AppModel {
         }
         isMicrophoneMutable = isMicrophoneLevelControllable
             || currentInputID.map { audio.canSetMute(.input, $0) } ?? false
+        reconcileTaps()
+    }
+
+    func handleProcessesChanged() {
+        refreshPlayingApps()
+    }
+
+    func refreshPlayingApps() {
+        guard taps.isSupported else { return }
+        reconcileTaps()
+    }
+
+    func appAudioLevel(for appID: String) -> AppAudioLevel {
+        appAudioLevels[appID] ?? AppAudioLevel()
+    }
+
+    func reconcileTaps() {
+        guard taps.isSupported else { return }
+        let discovery = taps.discoverPlayingApps()
+        let sortedApps = discovery.apps.sorted {
+            $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending
+        }
+        if playingApps != sortedApps {
+            playingApps = sortedApps
+        }
+        guard let output = currentOutputDevice else {
+            taps.stopAll()
+            return
+        }
+        let outputSoftwareLevel = usesSoftwareOutputVolume
+            ? store.displaySoftwareLevel(for: output.uid)
+            : AppAudioLevel()
+        let plan = AppAudioPolicy.plan(
+            playingApps: sortedApps,
+            appLevels: appAudioLevels,
+            outputSoftwareLevel: outputSoftwareLevel,
+            isInputRecording: isDuckingActive,
+            ducking: callDucking,
+            selfProcessObjectID: discovery.selfProcessObjectID,
+            suspendsTaps: output.isTransientAirPlay
+        )
+        taps.apply(plan, output.uid)
+    }
+
+    private func updateCallDuckingState(anyInputRecording: Bool) {
+        guard taps.isSupported else { return }
+        if anyInputRecording {
+            duckingReleaseTask?.cancel()
+            duckingReleaseTask = nil
+            if !isDuckingActive {
+                isDuckingActive = true
+                reconcileTaps()
+            }
+        } else if isDuckingActive {
+            if duckingReleaseDelay == .zero {
+                duckingReleaseTask?.cancel()
+                duckingReleaseTask = nil
+                isDuckingActive = false
+                reconcileTaps()
+            } else if duckingReleaseTask == nil {
+                let delay = duckingReleaseDelay
+                duckingReleaseTask = Task { @MainActor [weak self] in
+                    try? await Task.sleep(for: delay)
+                    guard let self, !Task.isCancelled else { return }
+                    self.duckingReleaseTask = nil
+                    self.isDuckingActive = false
+                    self.reconcileTaps()
+                }
+            }
+        }
     }
 
     func refreshMute() {
@@ -922,9 +1032,12 @@ final class AppModel {
         mutedRoles = Set(connected.lazy.filter {
             $0.isConnected && self.isHardwareMuted($0)
         }.map(\.roleIdentifier))
-        isActiveOutputMuted = currentOutputID.map {
+        let hardwareMuted = currentOutputID.map {
             self.audio.isMuted(.output, $0)
         } ?? false
+        let softwareMuted = usesSoftwareOutputVolume
+            && currentOutputDevice.map { store.displaySoftwareLevel(for: $0.uid).isMuted } == true
+        isActiveOutputMuted = hardwareMuted || softwareMuted
         // The current microphone is always listed, even when hidden.
         isActiveInputMuted = currentInputDevice.map {
             mutedRoles.contains($0.roleIdentifier)
@@ -942,6 +1055,10 @@ final class AppModel {
         updateMicFlash()
         syncHeadsetRecording()
         scheduleAutomaticBusylights()
+        let anyInputRecording = isRecording || connectedInputs.contains {
+            audio.isRunning($0.platformID)
+        }
+        updateCallDuckingState(anyInputRecording: anyInputRecording)
     }
 
     /// Headphones that run out of battery or drop out leave the sound on the
@@ -1439,6 +1556,7 @@ final class AppModel {
                 currentInputID = device.platformID
             } else {
                 currentOutputID = device.platformID
+                refreshVolume()
             }
         }
         if device.role == .input { heldInputUID = device.uid }

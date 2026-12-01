@@ -40,6 +40,7 @@
 		A10000000000000000000027 /* UpdateChecker.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000029 /* UpdateChecker.swift */; };
 		A10000000000000000000028 /* DeviceIcon.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000030 /* DeviceIcon.swift */; };
 		A10000000000000000000029 /* DeviceIconTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000031 /* DeviceIconTests.swift */; };
+		A10000000000000000000034 /* ProcessTapEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000034 /* ProcessTapEngine.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -86,6 +87,7 @@
 		B10000000000000000000029 /* UpdateChecker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UpdateChecker.swift; sourceTree = "<group>"; };
 		B10000000000000000000030 /* DeviceIcon.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeviceIcon.swift; sourceTree = "<group>"; };
 		B10000000000000000000031 /* DeviceIconTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeviceIconTests.swift; sourceTree = "<group>"; };
+		B10000000000000000000034 /* ProcessTapEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProcessTapEngine.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -132,6 +134,7 @@
 				B10000000000000000000010 /* CoreAudioListeners.swift */,
 				B10000000000000000000011 /* CoreAudioProperties.swift */,
 				B10000000000000000000012 /* CoreAudioObserver.swift */,
+				B10000000000000000000034 /* ProcessTapEngine.swift */,
 				B10000000000000000000014 /* JabraHIDMonitor.swift */,
 				B10000000000000000000016 /* AppModel.swift */,
 				B10000000000000000000017 /* AppModelActions.swift */,
@@ -291,6 +294,7 @@
 				A10000000000000000000008 /* CoreAudioListeners.swift in Sources */,
 				A10000000000000000000009 /* CoreAudioProperties.swift in Sources */,
 				A10000000000000000000010 /* CoreAudioObserver.swift in Sources */,
+				A10000000000000000000034 /* ProcessTapEngine.swift in Sources */,
 				A10000000000000000000012 /* JabraHIDMonitor.swift in Sources */,
 				A10000000000000000000014 /* AppModel.swift in Sources */,
 				A10000000000000000000015 /* AppModelActions.swift in Sources */,

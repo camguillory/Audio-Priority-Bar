@@ -325,6 +325,16 @@ extension AppModel {
 
     func setOutputMuted(_ muted: Bool) {
         DebugLog.shared.write("clicked output \(muted ? "mute" : "unmute")")
+        if usesSoftwareOutputVolume, let output = currentOutputDevice {
+            let current = store.displaySoftwareLevel(for: output.uid)
+            store.setDisplaySoftwareLevel(
+                AppAudioLevel(volume: current.volume, isMuted: muted),
+                for: output.uid
+            )
+            refreshMute()
+            reconcileTaps()
+            return
+        }
         guard let id = currentOutputID, audio.setMute(.output, id, muted) else {
             DebugLog.shared.write("could not \(muted ? "mute" : "unmute") the output")
             return
@@ -477,10 +487,57 @@ extension AppModel {
     }
 
     func setVolume(_ value: Float) {
+        if usesSoftwareOutputVolume, let output = currentOutputDevice {
+            let clamped = min(1, max(0, value))
+            let keepMuted = isActiveOutputMuted && clamped == 0
+            store.setDisplaySoftwareLevel(
+                AppAudioLevel(volume: clamped, isMuted: keepMuted),
+                for: output.uid
+            )
+            volume = clamped
+            isActiveOutputMuted = keepMuted
+            logSettledLevel(.output, clamped)
+            reconcileTaps()
+            return
+        }
         guard audio.setOutputVolume(value) else { return }
         volume = value
         logSettledLevel(.output, value)
         if isActiveOutputMuted, value > 0 { setOutputMuted(false) }
+    }
+
+    func setAppVolume(_ value: Float, for appID: String) {
+        let clamped = min(1, max(0, value))
+        let current = appAudioLevel(for: appID)
+        let keepMuted = current.isMuted && clamped == 0
+        let updated = AppAudioLevel(volume: clamped, isMuted: keepMuted)
+        store.setAppAudioLevel(updated, for: appID)
+        appAudioLevels = store.appAudioLevels
+        reconcileTaps()
+    }
+
+    func setAppMuted(_ muted: Bool, for appID: String) {
+        let current = appAudioLevel(for: appID)
+        let updated = AppAudioLevel(volume: current.volume, isMuted: muted)
+        store.setAppAudioLevel(updated, for: appID)
+        appAudioLevels = store.appAudioLevels
+        reconcileTaps()
+    }
+
+    func setCallDucking(_ config: CallDuckingConfig) {
+        store.callDucking = config
+        callDucking = config
+        reconcileTaps()
+    }
+
+    func toggleDuckingApp(_ appID: String) {
+        var config = callDucking
+        if config.chosenAppIDs.contains(appID) {
+            config.chosenAppIDs.remove(appID)
+        } else {
+            config.chosenAppIDs.insert(appID)
+        }
+        setCallDucking(config)
     }
 
     func setCategory(_ category: OutputCategory, for device: AudioDevice) {
