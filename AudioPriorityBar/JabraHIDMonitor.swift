@@ -486,7 +486,7 @@ final class JabraHIDMonitor {
         )
         if dongles[identity.key] == nil {
             dongles[identity.key] = dongle
-        } else {
+        } else if dongle.query == nil {
             dongle.generation += 1
         }
         if dongle.profileID == nil { dongle.profileID = profile?.id }
@@ -588,11 +588,17 @@ final class JabraHIDMonitor {
         if dongle.interfaces.isEmpty {
             dongle.pendingDown?.cancel()
             dongle.pendingDown = nil
-            let wasKnown = dongle.resolved != nil
+            let wasPublished = dongle.reported != nil || dongle.resolved != nil
             dongles.removeValue(forKey: key)
             updatePollTimer()
-            if wasKnown { notifyLinkChange() }
+            if wasPublished { notifyLinkChange() }
             return
+        }
+        if dongle.managementInterface == nil {
+            dongle.vendor = nil
+            dongle.awaitingFirstAnswer = false
+        } else if dongle.awaitingFirstAnswer {
+            requestQuery(dongle)
         }
         updatePollTimer()
         refresh(dongle)

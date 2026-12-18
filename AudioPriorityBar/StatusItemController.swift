@@ -125,6 +125,21 @@ final class StatusItemController: NSObject, NSWindowDelegate {
         action: nil,
         keyEquivalent: ""
     )
+    private let deviceNamesItem = NSMenuItem(
+        title: "Show Device Names",
+        action: nil,
+        keyEquivalent: ""
+    )
+    private let settingsItem = NSMenuItem(
+        title: "Settings…",
+        action: nil,
+        keyEquivalent: ","
+    )
+    private let quitItem = NSMenuItem(
+        title: "Quit Audio Priority Bar",
+        action: nil,
+        keyEquivalent: "q"
+    )
     /// Drawn into the button's template image rather than layered over it, so
     /// the system dims it on an inactive display and tints it when highlighted.
     /// While muted it is drawn by `muted(_:microphone:)` instead.
@@ -214,21 +229,24 @@ final class StatusItemController: NSObject, NSWindowDelegate {
     }
 
     private func configurePanel() {
+        let model = self.model
         let hostingController = NSHostingController(
-            rootView: PanelView(
-                model: model,
-                showSettings: { [weak self] in
-                    self?.hidePanel()
-                    self?.showSettings()
-                },
-                showProfiles: { [weak self] in
-                    guard let self else { return }
-                    hidePanel()
-                    settings.showSettings(on: statusItem.button?.window?.screen, pane: .profiles)
-                },
-                openReleaseNotes: { [weak self] in self?.openReleaseNotes() },
-                fit: { [weak self] in self?.fitPanel(to: $0) }
-            )
+            rootView: LocalizedRoot(model: model) { [weak self] in
+                PanelView(
+                    model: model,
+                    showSettings: { [weak self] in
+                        self?.hidePanel()
+                        self?.showSettings()
+                    },
+                    showProfiles: { [weak self] in
+                        guard let self else { return }
+                        hidePanel()
+                        settings.showSettings(on: statusItem.button?.window?.screen, pane: .profiles)
+                    },
+                    openReleaseNotes: { [weak self] in self?.openReleaseNotes() },
+                    fit: { [weak self] in self?.fitPanel(to: $0) }
+                )
+            }
         )
         // The panel sizes itself in `fitPanel`. Left to the hosting
         // controller, AppKit resizes it around its bottom edge and the rows
@@ -336,7 +354,8 @@ final class StatusItemController: NSObject, NSWindowDelegate {
         case .showAll: "Show hidden and disconnected devices, \(model.showAll ? "on" : "off")"
         case .settings: "\(appDisplayName) Settings"
         case .updateNotice: "Updated to \(model.updatedToVersion ?? ""), Release Notes"
-        case .device(let id): model.listedDevices.first { $0.id == id }?.name ?? ""
+        case .device(let id):
+            model.listedDevices.first { $0.id == id }.map(model.displayName(for:)) ?? ""
         }
         NSAccessibility.post(
             element: NSApp as Any,
@@ -353,24 +372,21 @@ final class StatusItemController: NSObject, NSWindowDelegate {
         muteItem.target = self
         muteItem.action = #selector(toggleMute)
         menu.addItem(muteItem)
+        deviceNamesItem.target = self
+        deviceNamesItem.action = #selector(toggleDeviceNames)
+        menu.addItem(deviceNamesItem)
         menu.addItem(.separator())
         updatesItem.target = self
         updatesItem.action = #selector(handleUpdatesItem)
         menu.addItem(updatesItem)
         menu.addItem(.separator())
-        let settingsItem = menu.addItem(
-            withTitle: "Settings…",
-            action: #selector(showSettings),
-            keyEquivalent: ","
-        )
         settingsItem.target = self
+        settingsItem.action = #selector(showSettings)
+        menu.addItem(settingsItem)
         menu.addItem(.separator())
-        let quitItem = menu.addItem(
-            withTitle: "Quit Audio Priority Bar",
-            action: #selector(NSApplication.terminate(_:)),
-            keyEquivalent: "q"
-        )
         quitItem.target = NSApp
+        quitItem.action = #selector(NSApplication.terminate(_:))
+        menu.addItem(quitItem)
     }
 
     private func observeStatus() {
@@ -380,6 +396,8 @@ final class StatusItemController: NSObject, NSWindowDelegate {
             _ = model.redIconWhenManual
             _ = model.menuBarDevices
             _ = model.showsMenuBarVolume
+            _ = model.showsMenuBarDeviceNames
+            _ = model.appLanguage
             // Only the microphone layer reads the pulse, and it has no
             // renderer of its own to watch.
             _ = model.micFlashState
@@ -487,6 +505,10 @@ final class StatusItemController: NSObject, NSWindowDelegate {
         model.setMicrophoneMuted(!model.isMicrophoneMuted)
     }
 
+    @objc private func toggleDeviceNames() {
+        model.setShowsMenuBarDeviceNames(!model.showsMenuBarDeviceNames)
+    }
+
     private func togglePanel() {
         guard let button = statusItem.button else { return }
         if panel.isVisible {
@@ -522,13 +544,20 @@ final class StatusItemController: NSObject, NSWindowDelegate {
 
     private func showMenu() {
         hidePanel()
+        let language = model.appLanguage
         // The items are read fresh here rather than kept in sync continuously,
         // since they are only ever visible for the moment the menu is open.
+        updatesItem.title = AppLocalization.text("Check for Updates…", language: language)
         updatesItem.isEnabled = updates.isAvailable
-        muteItem.title = model.isMicrophoneMuted
-            ? "Unmute Microphone"
-            : "Mute Microphone"
+        muteItem.title = AppLocalization.text(
+            model.isMicrophoneMuted ? "Unmute Microphone" : "Mute Microphone",
+            language: language
+        )
         muteItem.isEnabled = model.isMicrophoneMutable
+        deviceNamesItem.title = AppLocalization.text("Show Device Names", language: language)
+        deviceNamesItem.state = model.showsMenuBarDeviceNames ? .on : .off
+        settingsItem.title = AppLocalization.text("Settings…", language: language)
+        quitItem.title = AppLocalization.text("Quit \(appDisplayName)", language: language)
         statusItem.menu = menu
         statusItem.button?.performClick(nil)
         statusItem.menu = nil
@@ -683,10 +712,13 @@ final class StatusItemController: NSObject, NSWindowDelegate {
     }
 
     private func refreshMutedReminder() {
+        let language = model.appLanguage
         // A microphone left live outside the mute matters more than talking
         // into a muted one.
-        let content = model.uncoveredRecording.map(NoticeContent.unmuted)
-            ?? (model.isMicrophoneMuted && model.isInputRecording ? .mutedWhileRecording : nil)
+        let content = model.uncoveredRecording.map { NoticeContent.unmuted($0, language: language) }
+            ?? (model.isMicrophoneMuted && model.isInputRecording
+                ? NoticeContent.mutedWhileRecording(language: language)
+                : nil)
         let shown = mutedReminder.update(applies: model.remindsWhenMuted && content != nil)
             ? content : nil
         if shown != notice.mutedReminder {
@@ -698,13 +730,24 @@ final class StatusItemController: NSObject, NSWindowDelegate {
     private func showSwitchNotice(_ devices: [AudioDevice]) {
         guard model.showsSwitchNotice, !devices.isEmpty else { return }
         DebugLog.shared.write("switch notice shown for \(devices.map(\.name))")
-        notice.showSwitch(NoticeContent.switched(to: devices, icon: noticeIcon))
+        notice.showSwitch(NoticeContent.switched(
+            to: devices,
+            displayName: model.displayName(for:),
+            language: model.appLanguage,
+            icon: noticeIcon
+        ))
     }
 
     private func showProfileNotice(_ profile: String, _ devices: [AudioDevice]) {
         guard model.showsSwitchNotice else { return }
         DebugLog.shared.write("profile notice shown for \"\(profile)\" with \(devices.map(\.name))")
-        notice.showSwitch(NoticeContent.applied(profile: profile, devices: devices, icon: noticeIcon))
+        notice.showSwitch(NoticeContent.applied(
+            profile: profile,
+            devices: devices,
+            displayName: model.displayName(for:),
+            language: model.appLanguage,
+            icon: noticeIcon
+        ))
     }
 
     private func noticeIcon(_ device: AudioDevice) -> String {
@@ -752,8 +795,13 @@ final class StatusItemController: NSObject, NSWindowDelegate {
 
     private var statusDescription: String {
         var values = [model.isManualMode ? "Manual" : "Automatic"]
-        if let category = model.activeOutputCategory {
+        if let output = model.currentOutputDevice {
+            values.append("output \(model.displayName(for: output))")
+        } else if let category = model.activeOutputCategory {
             values.append(category == .speaker ? "speakers" : "headphones")
+        }
+        if let input = model.currentInputDevice {
+            values.append("microphone \(model.displayName(for: input))")
         }
         if model.isActiveOutputLinkDown { values.append("headset off") }
         if model.isActiveOutputMuted { values.append("output muted") }
@@ -806,6 +854,15 @@ struct StatusLabel: View {
                         Image(systemName: Self.filled(inputIcon))
                     }
                 }
+                if let inputName = inputDisplayName {
+                    shortNameLabel(inputName, maxWidth: inputNameMaxWidth)
+                    if !isLabeled {
+                        Text("·")
+                            .font(.system(size: 12))
+                            .padding(.horizontal, 2)
+                            .opacity(isolateMic ? 0 : 1)
+                    }
+                }
                 if isLabeled {
                     Text("out:")
                         .padding(.leading, 4)
@@ -849,6 +906,10 @@ struct StatusLabel: View {
                 .opacity(isolateMic ? 0 : 1)
             }
 
+            if let outputName = outputDisplayName {
+                shortNameLabel(outputName, maxWidth: outputNameMaxWidth)
+            }
+
             // Beside the audio glyph rather than replacing it: that glyph
             // still identifies the app and the active category, while this
             // one flags the exceptional state. Monochrome like the rest, since
@@ -872,7 +933,45 @@ struct StatusLabel: View {
             }
         }
         .padding(.horizontal, 1)
+        .environment(\.locale, model.effectiveLocale)
         .accessibilityHidden(true)
+    }
+
+    static let singleNameMaxWidth: CGFloat = 104
+    static let dualNameMaxWidth: CGFloat = 68
+    static let labeledDualNameMaxWidth: CGFloat = 52
+    /// Upper bound on the entire rendered status item when device names are
+    /// enabled, so notched MacBook menu bars stay usable even with wide text.
+    static let maxRenderedWidth: CGFloat = 240
+
+    private var inputNameMaxWidth: CGFloat {
+        isLabeled ? Self.labeledDualNameMaxWidth : Self.dualNameMaxWidth
+    }
+
+    private var outputNameMaxWidth: CGFloat {
+        showsInput ? inputNameMaxWidth : Self.singleNameMaxWidth
+    }
+
+    private var inputDisplayName: String? {
+        guard model.showsMenuBarDeviceNames, let input = model.currentInputDevice else { return nil }
+        return model.displayName(for: input)
+    }
+
+    private var outputDisplayName: String? {
+        guard model.showsMenuBarDeviceNames, let output = model.currentOutputDevice else { return nil }
+        return model.displayName(for: output)
+    }
+
+    private func shortNameLabel(_ name: String, maxWidth: CGFloat) -> some View {
+        let measured = ceil(
+            (name as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 12)]).width
+        )
+        return Text(name)
+            .font(.system(size: 12))
+            .lineLimit(1)
+            .truncationMode(.tail)
+            .frame(width: min(measured, maxWidth), alignment: .leading)
+            .opacity(isolateMic ? 0 : 1)
     }
 
     /// Room inside the outline or the red background, kept while switching is

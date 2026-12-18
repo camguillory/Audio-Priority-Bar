@@ -47,13 +47,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if !runtime.start() {
             Task { @MainActor in
                 NSApp.activate(ignoringOtherApps: true)
+                let language = runtime.model.appLanguage
                 let alert = NSAlert()
                 alert.alertStyle = .warning
-                alert.messageText = "Audio monitoring unavailable"
-                alert.informativeText = """
-                    Audio Priority Bar loaded the current devices but cannot monitor \
-                    audio changes. Quit and reopen the app to try again.
-                    """
+                alert.messageText = AppLocalization.text("Audio monitoring unavailable", language: language)
+                alert.informativeText = AppLocalization.text(
+                    "Audio Priority Bar loaded the current devices but cannot monitor audio changes. Quit and reopen the app to try again.",
+                    language: language
+                )
                 alert.runModal()
             }
         }

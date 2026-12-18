@@ -18,6 +18,13 @@ public enum MenuBarDevices: String, CaseIterable, Sendable {
     case bothLabeled
 }
 
+public enum AppLanguage: String, CaseIterable, Equatable, Sendable {
+    case system
+    case en
+    case fr
+    case zhHans = "zh-Hans"
+}
+
 public enum LinkState: Equatable, Sendable {
     case up
     case down

@@ -75,13 +75,25 @@ struct DeviceRow: View {
         isPairedDeviceUsable && !areBothDevicesSelected
     }
 
+    private var displayName: String { model.displayName(for: device) }
+
+    private var nameTooltip: String {
+        let base = model.alias(for: device) != nil
+            ? "\(displayName) (\(device.name))"
+            : displayName
+        return isNeverUse
+            ? AppLocalization.text("\(base) · Never auto-select", language: model.appLanguage)
+            : base
+    }
+
     private var selectionOverrideHelp: String {
+        let language = model.appLanguage
         if selectsHalvesTogether {
             return device.role == .input
-                ? "Select only this microphone, not its output"
-                : "Select only this output, not its microphone"
+                ? AppLocalization.text("Select only this microphone, not its output", language: language)
+                : AppLocalization.text("Select only this output, not its microphone", language: language)
         }
-        return "Use \(device.name) for input and output"
+        return AppLocalization.text("Use \(displayName) for input and output", language: language)
     }
 
     /// Whether this row should show a highlight because the selection
@@ -90,30 +102,41 @@ struct DeviceRow: View {
         highlightedPairedDeviceID == device.id
     }
     private var statuses: [Status] {
+        let language = model.appLanguage
         var result: [Status] = []
         if isSelected && isUnavailable {
             result.append(Status(
                 icon: "exclamationmark.circle",
-                text: "Current",
+                text: AppLocalization.text("Current", language: language),
                 tint: .orange
             ))
         }
         if model.isConnecting(device) {
-            result.append(Status(icon: "dot.radiowaves.left.and.right", text: "Connecting…"))
+            result.append(Status(
+                icon: "dot.radiowaves.left.and.right",
+                text: AppLocalization.text("Connecting…", language: language)
+            ))
         } else if !device.isConnected {
             let seen = model.store.storedDevice(
                 uid: device.uid,
                 role: device.role
-            )?.relativeLastSeen()
+            ).map { AppLocalization.relativeDate($0.lastSeen, language: language) }
             // The dimmed row and the glyph already say disconnected, so the
             // text keeps to when, which fits beside a long name.
             result.append(Status(
                 icon: "wifi.slash",
-                text: seen.map { "Last seen \($0)" } ?? "Disconnected",
-                spokenText: seen.map { "Disconnected, last seen \($0)" }
+                text: seen.map {
+                    AppLocalization.text("Last seen \($0)", language: language)
+                } ?? AppLocalization.text("Disconnected", language: language),
+                spokenText: seen.map {
+                    AppLocalization.text("Disconnected, last seen \($0)", language: language)
+                }
             ))
         } else if device.isBluetooth, !model.isInUse(device) {
-            result.append(Status(icon: "dot.radiowaves.left.and.right", text: "Connected"))
+            result.append(Status(
+                icon: "dot.radiowaves.left.and.right",
+                text: AppLocalization.text("Connected", language: language)
+            ))
         }
         // The antenna-slash glyph means a proven verdict, so it belongs to
         // `.down` alone: that state dims the row and blocks selection, while
@@ -123,27 +146,30 @@ struct DeviceRow: View {
         if linkState == .down {
             result.append(Status(
                 icon: "antenna.radiowaves.left.and.right.slash",
-                text: "Headset off",
+                text: AppLocalization.text("Headset off", language: language),
                 tint: .orange
             ))
         } else if linkState == .unknown {
             result.append(Status(
                 icon: "questionmark.circle",
-                text: "Link unknown"
+                text: AppLocalization.text("Link unknown", language: language)
             ))
         } else if linkState == .monitoringUnavailable {
             result.append(Status(
                 icon: "questionmark.circle",
-                text: "Link status unavailable"
+                text: AppLocalization.text("Link status unavailable", language: language)
             ))
         }
         if isHidden {
-            result.append(Status(icon: "eye.slash", text: "Hidden"))
+            result.append(Status(
+                icon: "eye.slash",
+                text: AppLocalization.text("Hidden", language: language)
+            ))
         }
         if model.isMuted(device) {
             result.append(Status(
                 icon: device.role == .input ? "mic.slash" : "speaker.slash",
-                text: "Muted",
+                text: AppLocalization.text("Muted", language: language),
                 tint: .red
             ))
         }
@@ -152,13 +178,13 @@ struct DeviceRow: View {
             if controls.isMicMuted {
                 result.append(Status(
                     icon: "mic.slash",
-                    text: "Muted",
+                    text: AppLocalization.text("Muted", language: language),
                     tint: .red,
                     spokenText: controls.isCalling
-                        ? "In call, microphone muted on the headset"
+                        ? AppLocalization.text("In call, microphone muted on the headset", language: language)
                         : controls.isRecording
-                            ? "Microphone in use, muted on the headset"
-                            : "Busy, microphone muted on the headset",
+                            ? AppLocalization.text("Microphone in use, muted on the headset", language: language)
+                            : AppLocalization.text("Busy, microphone muted on the headset", language: language),
                     isIconOnly: true
                 ))
             }
@@ -209,10 +235,10 @@ struct DeviceRow: View {
                         in: Circle()
                     )
                     .accessibilityHidden(true)
-                Text(device.name)
+                Text(displayName)
                     .lineLimit(1)
                     .strikethrough(isNeverUse, color: .secondary)
-                    .help(isNeverUse ? "\(device.name) · Never auto-select" : device.name)
+                    .help(nameTooltip)
                     .foregroundStyle(nameColor)
                     .layoutPriority(1)
                 if !statuses.isEmpty {
@@ -289,7 +315,7 @@ struct DeviceRow: View {
             if !device.isTransientAirPlay { openActionsMenu() }
         }
         .accessibilityElement(children: .contain)
-        .accessibilityLabel(device.name)
+        .accessibilityLabel(displayName)
         .accessibilityValue(accessibilityValue)
         .accessibilityHint(accessibilityHint)
         .accessibilityAction { activate() }
@@ -328,16 +354,43 @@ struct DeviceRow: View {
         }
     }
 
+    private func renameDevice() {
+        guard let window = NSApp.keyWindow else { return }
+        let language = model.appLanguage
+        let alert = NSAlert()
+        alert.messageText = AppLocalization.text("Rename \(device.name)", language: language)
+        alert.informativeText = AppLocalization.text(
+            "Leave blank to restore the original hardware name.",
+            language: language
+        )
+        alert.addButton(withTitle: AppLocalization.text("Save", language: language))
+        alert.addButton(withTitle: AppLocalization.text("Cancel", language: language))
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 260, height: 24))
+        field.placeholderString = device.name
+        field.stringValue = model.alias(for: device) ?? ""
+        alert.accessoryView = field
+        alert.window.initialFirstResponder = field
+        alert.beginSheetModal(for: window) { [model, device] response in
+            if response == .alertFirstButtonReturn {
+                model.setAlias(field.stringValue, for: device)
+            }
+        }
+    }
+
     /// An AppKit sheet on the panel: SwiftUI's dialog takes key status from
     /// the panel before attaching to it, so the panel closes and takes the
     /// dialog with it. Return forgets and Escape cancels.
     private func confirmForget() {
         guard let window = NSApp.keyWindow else { return }
+        let language = model.appLanguage
         let alert = NSAlert()
-        alert.messageText = "Forget \(device.name)?"
-        alert.informativeText = "Its saved priority, category, and visibility will be removed."
-        alert.addButton(withTitle: "Forget Device")
-        alert.addButton(withTitle: "Cancel")
+        alert.messageText = AppLocalization.text("Forget \(displayName)?", language: language)
+        alert.informativeText = AppLocalization.text(
+            "Its saved priority, category, and visibility will be removed.",
+            language: language
+        )
+        alert.addButton(withTitle: AppLocalization.text("Forget Device", language: language))
+        alert.addButton(withTitle: AppLocalization.text("Cancel", language: language))
         DebugLog.shared.write("clicked Forget on \(device.logName)")
         alert.beginSheetModal(for: window) { [model, device] response in
             if response == .alertFirstButtonReturn {
@@ -421,7 +474,7 @@ struct DeviceRow: View {
 
     /// The override while it would change something, with the pill's label
     /// and the actions menu's title, so the keyboard reaches it too.
-    private var selectionOverrideOption: (pill: String, title: String, action: () -> Void)? {
+    private var selectionOverrideOption: (pill: LocalizedStringKey, title: LocalizedStringKey, action: () -> Void)? {
         guard isPairedDeviceUsable else { return nil }
         if selectsHalvesTogether {
             guard !isSelected else { return nil }
@@ -483,13 +536,14 @@ struct DeviceRow: View {
     /// Disconnect stays as quiet as the other row controls and only brightens,
     /// like the selection override.
     private func bluetoothPill(
-        _ title: String,
+        _ title: LocalizedStringResource,
         tint: Color? = nil,
         action: @escaping () -> Void
     ) -> some View {
         let hovering = isHoveringBluetoothPill
+        let localizedTitle = AppLocalization.text(title, language: model.appLanguage)
         return Button(action: action) {
-            Text(title)
+            Text(localizedTitle)
                 .font(.caption2.weight(.semibold))
                 .foregroundStyle(tint == nil ? Color.secondary : .white)
                 .padding(.horizontal, 6)
@@ -500,14 +554,14 @@ struct DeviceRow: View {
         }
         .onHover { isHoveringBluetoothPill = $0 }
         .buttonStyle(.plain)
-        .help("\(title) \(device.name) over Bluetooth")
-        .accessibilityLabel("\(title) \(device.name)")
+        .help("\(localizedTitle) \(displayName) over Bluetooth")
+        .accessibilityLabel("\(localizedTitle) \(displayName)")
         .focused($isOverrideFocused)
     }
 
     private func selectionOverridePill(
         partner: AudioDevice,
-        label: String,
+        label: LocalizedStringKey,
         action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
@@ -684,7 +738,7 @@ struct DeviceRow: View {
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
         .frame(width: 28)
-        .accessibilityLabel("Actions for \(device.name)")
+        .accessibilityLabel("Actions for \(displayName)")
         .focused($isActionsFocused)
     }
 
@@ -754,6 +808,9 @@ struct DeviceRow: View {
         }
 
         Divider()
+        Button(action: renameDevice) {
+            Label("Rename…", systemImage: "pencil")
+        }
         if isHidden {
             Button {
                 model.unhide(device)
@@ -796,10 +853,12 @@ struct DeviceRow: View {
         }
     }
 
-    private var activationTitle: String {
-        let role = device.role == .input ? "Microphone" : "Output"
+    private var activationTitle: LocalizedStringKey {
         if isSelected {
-            return isUnavailable ? "Current \(role), Unavailable" : "Current \(role)"
+            if device.role == .input {
+                return isUnavailable ? "Current Microphone, Unavailable" : "Current Microphone"
+            }
+            return isUnavailable ? "Current Output, Unavailable" : "Current Output"
         }
         return device.role == .input ? "Use as Microphone" : "Use for Sound Output"
     }

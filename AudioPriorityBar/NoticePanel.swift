@@ -4,9 +4,16 @@ import SwiftUI
 
 /// What the floating notice under the menu bar icon shows.
 struct NoticeContent: Equatable {
-    struct Line: Equatable {
+    struct Line: Equatable, Identifiable {
+        let id: String
         let icon: String
         let text: String
+
+        init(id: String? = nil, icon: String, text: String) {
+            self.id = id ?? text
+            self.icon = icon
+            self.text = text
+        }
     }
 
     let lines: [Line]
@@ -14,15 +21,30 @@ struct NoticeContent: Equatable {
     /// only show it visually.
     let announcement: String
 
-    static let mutedWhileRecording = NoticeContent(
-        lines: [Line(icon: "mic.slash.fill", text: "Microphone muted")],
-        announcement: "Microphone muted"
-    )
+    static let mutedWhileRecording = mutedWhileRecording(language: .en)
+
+    static func mutedWhileRecording(language: AppLanguage) -> NoticeContent {
+        let text = AppLocalization.text("Microphone muted", language: language)
+        return NoticeContent(
+            lines: [Line(id: "muted", icon: "mic.slash.fill", text: text)],
+            announcement: text
+        )
+    }
 
     /// While muted, an app records from a microphone the mute does not hold.
-    static func unmuted(_ recording: UncoveredRecording) -> NoticeContent {
-        let text = "\(recording.app ?? "An app") is using \(recording.microphone), which isn't muted"
-        return NoticeContent(lines: [Line(icon: "mic.fill", text: text)], announcement: text)
+    static func unmuted(
+        _ recording: UncoveredRecording,
+        language: AppLanguage = .en
+    ) -> NoticeContent {
+        let app = recording.app ?? AppLocalization.text("An app", language: language)
+        let text = AppLocalization.text(
+            "\(app) is using \(recording.microphone), which isn't muted",
+            language: language
+        )
+        return NoticeContent(
+            lines: [Line(id: "unmuted:\(recording.microphone)", icon: "mic.fill", text: text)],
+            announcement: text
+        )
     }
 
     /// A switch notice wins for its moment, then the muted reminder returns
@@ -37,22 +59,32 @@ struct NoticeContent: Equatable {
     }
 
     /// Describes one automatic switch, one line per device: its icon and
-    /// name. Both halves of a USB headset switching together read as one
-    /// device rather than two separate changes.
+    /// name. Both halves of the same physical headset switching together with
+    /// the same displayed name read as one device rather than two changes.
     static func switched(
         to devices: [AudioDevice],
+        displayName: (AudioDevice) -> String = \.name,
+        language: AppLanguage = .en,
         icon: (AudioDevice) -> String
     ) -> NoticeContent {
-        if devices.count == 2, devices[0].name == devices[1].name {
+        if devices.count == 2,
+           devices[0].isSameDevice(as: devices[1]),
+           displayName(devices[0]) == displayName(devices[1]) {
+            let label = displayName(devices[0])
             return NoticeContent(
-                lines: [Line(icon: icon(devices[0]), text: devices[0].name)],
-                announcement: "Output and microphone: \(devices[0].name)"
+                lines: [Line(id: devices[0].pairingKey, icon: icon(devices[0]), text: label)],
+                announcement: AppLocalization.text("Output and microphone: \(label)", language: language)
             )
         }
         return NoticeContent(
-            lines: devices.map { Line(icon: icon($0), text: $0.name) },
+            lines: devices.map {
+                Line(id: $0.roleIdentifier, icon: icon($0), text: displayName($0))
+            },
             announcement: devices.map {
-                "\($0.role == .input ? "Microphone" : "Output"): \($0.name)"
+                let name = displayName($0)
+                return $0.role == .input
+                    ? AppLocalization.text("Microphone: \(name)", language: language)
+                    : AppLocalization.text("Output: \(name)", language: language)
             }.joined(separator: ", ")
         )
     }
@@ -62,16 +94,21 @@ struct NoticeContent: Equatable {
     static func applied(
         profile: String,
         devices: [AudioDevice],
+        displayName: (AudioDevice) -> String = \.name,
+        language: AppLanguage = .en,
         icon: (AudioDevice) -> String
     ) -> NoticeContent {
-        let profileLine = Line(icon: "rectangle.stack", text: profile)
+        let profileLine = Line(id: "profile:\(profile)", icon: "rectangle.stack", text: profile)
         guard !devices.isEmpty else {
-            return NoticeContent(lines: [profileLine], announcement: "Profile: \(profile)")
+            return NoticeContent(
+                lines: [profileLine],
+                announcement: AppLocalization.text("Profile: \(profile)", language: language)
+            )
         }
-        let switched = switched(to: devices, icon: icon)
+        let switched = switched(to: devices, displayName: displayName, language: language, icon: icon)
         return NoticeContent(
             lines: [profileLine] + switched.lines,
-            announcement: "Profile: \(profile), \(switched.announcement)"
+            announcement: AppLocalization.text("Profile: \(profile), \(switched.announcement)", language: language)
         )
     }
 }
@@ -223,7 +260,7 @@ private struct NoticeView: View {
 
     private var bubble: some View {
         VStack(alignment: .leading, spacing: 6) {
-            ForEach(content.lines, id: \.text) { line in
+            ForEach(content.lines) { line in
                 HStack(spacing: 8) {
                     // A shared width keeps the text of every line aligned.
                     Image(systemName: line.icon)
@@ -258,14 +295,16 @@ final class HoverPreviewPanel {
         backing: .buffered,
         defer: false
     )
-    private let host: NSHostingController<HoverPreviewView>
+    private let host: NSHostingController<LocalizedRoot<HoverPreviewView>>
     private let placement: (NSSize) -> NSPoint?
 
     var isVisible: Bool { window.isVisible }
 
     init(model: AppModel, placement: @escaping (NSSize) -> NSPoint?) {
         self.placement = placement
-        host = NSHostingController(rootView: HoverPreviewView(model: model))
+        host = NSHostingController(rootView: LocalizedRoot(model: model) {
+            HoverPreviewView(model: model)
+        })
         // Follows the content, such as a device being renamed or muted while
         // the preview is up.
         host.sizingOptions = [.preferredContentSize]
@@ -363,10 +402,16 @@ private struct HoverPreviewView: View {
                 .foregroundStyle(isMuted ? AnyShapeStyle(.red) : AnyShapeStyle(.secondary))
                 .frame(width: 20)
             VStack(alignment: .leading, spacing: 4) {
-                Text(device?.name ?? placeholder)
+                Text(device.map(model.displayName(for:)) ?? placeholder)
                     .font(.system(size: 13))
                     .foregroundStyle(device == nil ? .secondary : .primary)
                     .lineLimit(1)
+                if let device, model.alias(for: device) != nil {
+                    Text(device.name)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
                 if device != nil, showsLevel {
                     LevelBar(level: level, isMuted: isMuted)
                 }

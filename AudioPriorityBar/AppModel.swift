@@ -123,6 +123,7 @@ final class AppModel {
     var viewedMicrophoneCategory: OutputCategory?
     var profiles: [PriorityProfile] = []
     var activeProfileID: UUID?
+    var deviceAliases: [String: String] = [:]
     /// A profile just added, whose name Settings opens for editing.
     var renamingProfileID: UUID?
     /// Shown at the bottom of the panel after an update until dismissed.
@@ -151,6 +152,9 @@ final class AppModel {
     var outlinesMenuBarIcon: Bool
     var menuBarDevices: MenuBarDevices
     var showsMenuBarVolume: Bool
+    var showsMenuBarDeviceNames: Bool
+    var appLanguage: AppLanguage
+    var effectiveLocale: Locale { AppLocalization.locale(for: appLanguage) }
     var pulsesMutedMicrophone: Bool
     var redIconWhenManual: Bool
     var keepsDebugLog: Bool
@@ -260,6 +264,7 @@ final class AppModel {
         self.battery = battery
         self.reduceMotion = reduceMotion
         self.isUserPicking = isUserPicking
+        store.recordInstallFreshnessIfNeeded()
         store.recordLaunchVersion(version)
         updatedToVersion = store.unacknowledgedUpdateVersion(for: version)
         isManualMode = store.isManualMode
@@ -273,9 +278,12 @@ final class AppModel {
         outlinesMenuBarIcon = store.outlinesMenuBarIcon
         menuBarDevices = store.menuBarDevices
         showsMenuBarVolume = store.showsMenuBarVolume
+        showsMenuBarDeviceNames = store.showsMenuBarDeviceNames
+        appLanguage = store.appLanguage
         pulsesMutedMicrophone = store.pulsesMutedMicrophone
         redIconWhenManual = store.redIconWhenManual
         keepsDebugLog = store.keepsDebugLog
+        deviceAliases = store.deviceAliases
         profiles = store.profiles
         activeProfileID = store.activeProfileID
         battery.onPairedAudioChange = { [weak self] in self?.refreshDevices() }
@@ -722,10 +730,14 @@ final class AppModel {
                 }, uniquingKeysWith: { first, _ in first })
             }
         store.remember(connected)
+        let latestAliases = store.deviceAliases
+        if latestAliases != deviceAliases { deviceAliases = latestAliases }
         // Read before the lists are split, because splitting keeps whatever is
         // playing visible even when it is hidden.
         currentInputID = audio.defaultDevice(.input)
         currentOutputID = audio.defaultDevice(.output)
+
+        let seededInitial = seedInitialPrioritiesIfNeeded(from: connected)
 
         var inputs = connectedInputs
         var outputs = connected.filter { $0.role == .output }
@@ -776,7 +788,73 @@ final class AppModel {
             },
             microphonesFor: microphoneOrderCategory
         )
+        if let seededInitial {
+            preserveInitialActiveRoute(seededInitial)
+        }
         endOvertakenPicks()
+    }
+
+    private struct SeededInitialRoute {
+        let output: AudioDevice?
+        let input: AudioDevice?
+    }
+
+    /// On a genuinely fresh installation, seeds the currently active macOS
+    /// defaults at the top of their own empty lists before the rows are sorted.
+    /// Waits across an empty enumeration or an active `.checking` link check.
+    private func seedInitialPrioritiesIfNeeded(
+        from connected: [AudioDevice]
+    ) -> SeededInitialRoute? {
+        guard store.needsInitialPrioritySeed, !connected.isEmpty else { return nil }
+        let activeOutput = connected.first {
+            $0.role == .output && $0.platformID == currentOutputID
+        }
+        let activeInput = connected.first {
+            $0.role == .input && $0.platformID == currentInputID
+        }
+        if activeOutput.map({ linkState(for: $0) == .checking }) == true
+            || activeInput.map({ linkState(for: $0) == .checking }) == true {
+            return nil
+        }
+        let eligibleOutput = activeOutput.flatMap { device -> AudioDevice? in
+            let category = store.category(for: device)
+            guard !device.isTransientAirPlay,
+                  !store.isHidden(device, in: category),
+                  !store.isNeverUse(device),
+                  link.isUsable(device) else { return nil }
+            return device
+        }
+        let eligibleInput = activeInput.flatMap { device -> AudioDevice? in
+            guard !store.isHidden(device),
+                  !store.isNeverUse(device),
+                  link.isUsable(device) else { return nil }
+            return device
+        }
+        guard store.seedInitialPriorities(
+            activeOutput: eligibleOutput,
+            activeInput: eligibleInput
+        ) else { return nil }
+        return SeededInitialRoute(output: eligibleOutput, input: eligibleInput)
+    }
+
+    /// Holds the active first-launch pair as temporary picks without invoking
+    /// CoreAudio, so an active speaker stays put alongside headphones and a
+    /// desk microphone stays put alongside a playing USB headset until the user
+    /// acts or a qualifying device connects or disconnects.
+    private func preserveInitialActiveRoute(_ seeded: SeededInitialRoute) {
+        guard !isManualMode else { return }
+        if let output = seeded.output {
+            keepPick(output.uid, for: .output)
+        }
+        if let input = seeded.input {
+            if let output = seeded.output,
+               selectsHalvesTogether(output),
+               let partner = pairedDevice(for: output),
+               partner.uid != input.uid {
+                selectedOnlyOutputUID = output.uid
+            }
+            keepPick(input.uid, for: .input)
+        }
     }
 
     /// Devices that connected or left since the last refresh, read before
@@ -842,9 +920,18 @@ final class AppModel {
         guard !keptPicks.isEmpty else { return }
         for role in DeviceRole.allCases {
             let connected = role == .input ? connectedInputUIDs : connectedOutputUIDs
-            if let uid = keptPicks[role], !connected.contains(uid) {
-                DebugLog.shared.write("the \(role.rawValue) pick \(logName(uid, role)) ended: it left")
-                keptPicks[role] = nil
+            if let uid = keptPicks[role] {
+                let device = (role == .input ? connectedInputs : allOutputs)
+                    .first { $0.uid == uid && $0.isConnected }
+                if !connected.contains(uid) {
+                    DebugLog.shared.write("the \(role.rawValue) pick \(logName(uid, role)) ended: it left")
+                    keptPicks[role] = nil
+                    if role == .input { selectedOnlyOutputUID = nil }
+                } else if let device, linkState(for: device) == .down {
+                    DebugLog.shared.write("the \(role.rawValue) pick \(logName(uid, role)) ended: link is down")
+                    keptPicks[role] = nil
+                    if role == .input { selectedOnlyOutputUID = nil }
+                }
             }
             connectedAtPick[role]?.formIntersection(connected)
         }
@@ -855,6 +942,8 @@ final class AppModel {
         if overtaken {
             DebugLog.shared.write("picks ended: a device that connected after them now ranks first")
             keptPicks = [:]
+            connectedAtPick = [:]
+            selectedOnlyOutputUID = nil
         }
     }
 
@@ -1458,12 +1547,15 @@ final class AppModel {
     func selectPairedDevice(of device: AudioDevice, automatically: Bool = false) {
         // Output only holds while automatic switching keeps or switches back
         // to that output.
-        if automatically, device.uid == selectedOnlyOutputUID { return }
-        selectedOnlyOutputUID = nil
-        guard selectsHalvesTogether(device), let partner = pairedDevice(for: device) else { return }
         guard device.role == .output || !automatically else { return }
+        if device.role == .output {
+            if automatically, device.uid == selectedOnlyOutputUID { return }
+            selectedOnlyOutputUID = nil
+        }
+        guard selectsHalvesTogether(device), let partner = pairedDevice(for: device) else { return }
         let partnerCurrentID = partner.role == .input ? currentInputID : currentOutputID
         guard partner.platformID != partnerCurrentID else { return }
+        guard canSelectManually(partner) else { return }
         guard !automatically
             || (!store.isNeverUse(partner) && link.isUsable(partner)) else { return }
         withSwitchReason("with its other half") { select(partner) }

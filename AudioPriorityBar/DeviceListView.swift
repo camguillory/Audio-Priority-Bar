@@ -42,8 +42,8 @@ struct DeviceSectionView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Bindable var model: AppModel
     let section: DeviceSection
-    let title: String
-    let emptyText: String
+    let title: LocalizedStringKey
+    let emptyText: LocalizedStringKey
     /// Draws a separator in the gap above this section.
     var showsSeparator = false
     let devices: [AudioDevice]
@@ -63,9 +63,13 @@ struct DeviceSectionView: View {
     /// Which output's microphone order the list shows and a drag edits.
     private var microphoneOrderMenu: some View {
         let shown = model.microphoneOrderCategory
+        let language = model.appLanguage
         return HeadingMenu(
-            label: shown == .headphone ? "With headphones" : "With speakers",
-            accessibilityLabel: "Microphone order"
+            label: AppLocalization.text(
+                shown == .headphone ? "With headphones" : "With speakers",
+                language: language
+            ),
+            accessibilityLabel: AppLocalization.text("Microphone order", language: language)
         ) {
             Picker("Microphone order", selection: Binding(
                 get: { shown },

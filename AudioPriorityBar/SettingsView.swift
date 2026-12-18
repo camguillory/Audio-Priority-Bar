@@ -8,7 +8,7 @@ import SwiftUI
 enum SettingsPane: CaseIterable {
     case menuBar, devices, profiles, shortcuts, app
 
-    var label: String {
+    var label: LocalizedStringResource {
         switch self {
         case .menuBar: "Menu Bar"
         case .devices: "Devices"
@@ -30,7 +30,7 @@ enum SettingsPane: CaseIterable {
 }
 
 private extension URLCommand {
-    var title: String {
+    var title: LocalizedStringKey {
         switch self {
         case .toggleMicMute: "Toggle microphone mute"
         case .muteMic: "Mute microphone"
@@ -106,6 +106,14 @@ struct SettingsView: View {
             )) {
                 Text("Volume level")
                 Text("Shown beside AirPods and other device icons.")
+            }
+
+            Toggle(isOn: Binding(
+                get: { model.showsMenuBarDeviceNames },
+                set: { model.setShowsMenuBarDeviceNames($0) }
+            )) {
+                Text("Device names")
+                Text("Show short names beside the active icons.")
             }
 
             Toggle("Pulse muted microphone", isOn: Binding(
@@ -280,6 +288,18 @@ struct SettingsView: View {
         .onReceive(NotificationCenter.default.publisher(
             for: NSApplication.didBecomeActiveNotification
         )) { _ in launchAtLogin.refresh() }
+
+        Section("Language") {
+            Picker("Language", selection: Binding(
+                get: { model.appLanguage },
+                set: { model.setAppLanguage($0) }
+            )) {
+                Text("System Default").tag(AppLanguage.system)
+                Text("English").tag(AppLanguage.en)
+                Text("Français").tag(AppLanguage.fr)
+                Text("简体中文").tag(AppLanguage.zhHans)
+            }
+        }
 
         Section("Updates") {
             if updates.isAvailable {
@@ -670,34 +690,37 @@ private struct ProfileRow: View {
 
 @MainActor
 final class SettingsWindowController: NSWindowController {
+    private let model: AppModel
+    private let tabs = NSTabViewController()
+
     init(
         model: AppModel,
         launchAtLogin: LaunchAtLoginController,
         updates: UpdateChecker
     ) {
+        self.model = model
         let window = NSWindow(
             contentRect: .zero,
             styleMask: [.titled, .closable],
             backing: .buffered,
             defer: false
         )
-        window.title = "\(appDisplayName) Settings"
-        let tabs = NSTabViewController()
         tabs.tabStyle = .toolbar
         for pane in SettingsPane.allCases {
             let hostingController = NSHostingController(
-                rootView: SettingsView(
-                    model: model,
-                    launchAtLogin: launchAtLogin,
-                    updates: updates,
-                    pane: pane
-                )
+                rootView: LocalizedRoot(model: model) {
+                    SettingsView(
+                        model: model,
+                        launchAtLogin: launchAtLogin,
+                        updates: updates,
+                        pane: pane
+                    )
+                }
             )
             // Gives the window its real size before it is ever placed, so the
             // first open on another screen is centered on the actual height.
             hostingController.sizingOptions = [.preferredContentSize]
             let item = NSTabViewItem(viewController: hostingController)
-            item.label = pane.label
             item.image = NSImage(
                 systemSymbolName: pane.symbol,
                 accessibilityDescription: nil
@@ -709,6 +732,22 @@ final class SettingsWindowController: NSWindowController {
         window.isReleasedWhenClosed = false
         window.center()
         super.init(window: window)
+        observeLanguage()
+    }
+
+    private func observeLanguage() {
+        withObservationTracking {
+            applyLanguage(model.appLanguage)
+        } onChange: { [weak self] in
+            Task { @MainActor [weak self] in self?.observeLanguage() }
+        }
+    }
+
+    private func applyLanguage(_ language: AppLanguage) {
+        window?.title = AppLocalization.text("\(appDisplayName) Settings", language: language)
+        for (pane, item) in zip(SettingsPane.allCases, tabs.tabViewItems) {
+            item.label = AppLocalization.text(pane.label, language: language)
+        }
     }
 
     @available(*, unavailable)

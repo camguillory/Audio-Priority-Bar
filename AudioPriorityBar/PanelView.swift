@@ -112,7 +112,7 @@ struct PanelView: View {
             VStack(spacing: 8) {
                 LevelControl(
                     name: "Output",
-                    deviceName: model.currentOutputDevice?.name,
+                    deviceName: model.currentOutputDevice.map(model.displayName(for:)),
                     icon: model.isActiveOutputMuted ? "speaker.slash.fill" : outputIcon,
                     toggledIcon: model.isActiveOutputMuted ? outputIcon : "speaker.slash.fill",
                     isMuted: model.isActiveOutputMuted,
@@ -127,7 +127,7 @@ struct PanelView: View {
                 if model.currentInputID != nil {
                     LevelControl(
                         name: "Microphone",
-                        deviceName: model.currentInputDevice?.name,
+                        deviceName: model.currentInputDevice.map(model.displayName(for:)),
                         icon: model.isMicrophoneMuted ? "mic.slash.fill" : "mic.fill",
                         toggledIcon: model.isMicrophoneMuted ? "mic.fill" : "mic.slash.fill",
                         isMuted: model.isMicrophoneMuted,
@@ -320,11 +320,15 @@ struct PanelView: View {
               skipped.device.id != current.id else {
             return nil
         }
+        let language = model.appLanguage
         let reason = switch skipped.reason {
-        case .off: "headset off"
-        case .neverAutoSelect: "never auto-selected"
+        case .off: AppLocalization.text("headset off", language: language)
+        case .neverAutoSelect: AppLocalization.text("never auto-selected", language: language)
         }
-        return "Skipping \(skipped.device.name): \(reason)"
+        return AppLocalization.text(
+            "Skipping \(model.displayName(for: skipped.device)): \(reason)",
+            language: language
+        )
     }
 
     private func finishDrag(at point: CGPoint) {
