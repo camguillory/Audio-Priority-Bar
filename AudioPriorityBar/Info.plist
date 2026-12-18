@@ -4,6 +4,8 @@
 <dict>
     <key>CFBundleName</key>
     <string>Audio Priority Bar</string>
+    <key>CFBundleDevelopmentRegion</key>
+    <string>$(DEVELOPMENT_LANGUAGE)</string>
     <key>CFBundleDisplayName</key>
     <string>Audio Priority Bar</string>
     <key>CFBundleIdentifier</key>

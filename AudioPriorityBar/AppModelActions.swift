@@ -103,6 +103,18 @@ extension AppModel {
         store.showsMenuBarVolume = enabled
     }
 
+    func setShowsMenuBarDeviceNames(_ enabled: Bool) {
+        DebugLog.shared.write("setting showsMenuBarDeviceNames = \(enabled)")
+        showsMenuBarDeviceNames = enabled
+        store.showsMenuBarDeviceNames = enabled
+    }
+
+    func setAppLanguage(_ language: AppLanguage) {
+        DebugLog.shared.write("setting appLanguage = \(language.rawValue)")
+        appLanguage = language
+        store.appLanguage = language
+    }
+
     func setPulsesMutedMicrophone(_ enabled: Bool) {
         DebugLog.shared.write("setting pulsesMutedMicrophone = \(enabled)")
         pulsesMutedMicrophone = enabled
@@ -361,13 +373,19 @@ extension AppModel {
         }
     }
 
+    /// Shared manual-selection availability rule for panel rows, paired
+    /// selection, and Shortcuts: connected and not confirmed down.
+    func canSelectManually(_ device: AudioDevice) -> Bool {
+        device.isConnected && linkState(for: device) != .down
+    }
+
     /// What a click on a row does: selects a connected device, or connects a
     /// paired Bluetooth one that is off and selects it once it is there.
     func activate(_ device: AudioDevice) {
         DebugLog.shared.write("clicked the row \(logEntry(device))")
         if device.isConnected {
             let currentID = device.role == .input ? currentInputID : currentOutputID
-            if linkState(for: device) != .down, currentID != device.platformID {
+            if canSelectManually(device), currentID != device.platformID {
                 selectManually(device)
             } else {
                 DebugLog.shared.write("nothing to do: \(currentID == device.platformID ? "already current" : "its Jabra headset is off")")
@@ -440,7 +458,7 @@ extension AppModel {
         guard let device = known.first(where: { $0.uid == currentUID }) else {
             throw .unknownDevice
         }
-        guard device.isConnected else { throw .notConnected(device.name) }
+        guard canSelectManually(device) else { throw .notConnected(displayName(for: device)) }
         selectManually(device)
     }
 
@@ -565,9 +583,23 @@ extension AppModel {
         }
     }
 
+    func alias(for device: AudioDevice) -> String? {
+        deviceAliases[device.roleIdentifier]
+    }
+
+    func displayName(for device: AudioDevice) -> String {
+        deviceAliases[device.roleIdentifier] ?? device.name
+    }
+
+    func setAlias(_ alias: String?, for device: AudioDevice) {
+        store.setAlias(alias, for: device)
+        deviceAliases = store.deviceAliases
+    }
+
     func forget(_ device: AudioDevice) {
         DebugLog.shared.write("forgot \(device.logName)")
         store.forget(uid: device.uid, role: device.role)
+        deviceAliases = store.deviceAliases
         refreshDevices()
     }
 

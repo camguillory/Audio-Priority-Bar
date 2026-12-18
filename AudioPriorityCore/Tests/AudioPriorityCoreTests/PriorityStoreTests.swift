@@ -1446,3 +1446,97 @@ func updateVersionSkipsFreshInstallsAndHoldsUpgradesUntilDismissed() throws {
         #expect(upgraded.unacknowledgedUpdateVersion(for: "2.13.2") == "2.13.2")
     }
 }
+
+@Test
+func freshInstallSeedsOnlyActiveDevicesAndNeverOverwritesUpgrades() throws {
+    try withDefaults { defaults in
+        let store = PriorityStore(defaults: defaults)
+        store.recordInstallFreshnessIfNeeded()
+        #expect(store.needsInitialPrioritySeed)
+
+        let first = device("speaker-1", name: "First Speaker")
+        let second = device("speaker-2", name: "Second Speaker")
+        let third = device("speaker-3", name: "Third Speaker")
+        let micA = device("mic-a", role: .input, name: "Mic A")
+        let micB = device("mic-b", role: .input, name: "Mic B")
+
+        #expect(store.seedInitialPriorities(activeOutput: second, activeInput: micB))
+        #expect(!store.needsInitialPrioritySeed)
+        // Active device is ranked first; unranked devices keep discovery order.
+        #expect(store.sorted([first, second, third], category: .speaker).map(\.uid) == [
+            second.uid, first.uid, third.uid,
+        ])
+        #expect(store.sorted([micA, micB], role: .input).map(\.uid) == [micB.uid, micA.uid])
+        // Second call is a no-op.
+        #expect(!store.seedInitialPriorities(activeOutput: first, activeInput: micA))
+        #expect(store.sorted([first, second, third], category: .speaker).map(\.uid) == [
+            second.uid, first.uid, third.uid,
+        ])
+    }
+
+    // Existing install upgrading with empty priority arrays is never mistaken for fresh.
+    try withDefaults { defaults in
+        let prior = PriorityStore(defaults: defaults)
+        prior.remember([device("speaker-1", name: "First Speaker")])
+        let upgraded = PriorityStore(defaults: defaults)
+        upgraded.recordInstallFreshnessIfNeeded()
+        #expect(!upgraded.needsInitialPrioritySeed)
+        #expect(!upgraded.seedInitialPriorities(
+            activeOutput: device("speaker-2", name: "Second Speaker"),
+            activeInput: nil
+        ))
+    }
+
+    // Transient AirPlay output is never persisted during initial seeding.
+    try withDefaults { defaults in
+        let store = PriorityStore(defaults: defaults)
+        store.recordInstallFreshnessIfNeeded()
+        var airplay = device("airplay-1-Audio", name: "AirPlay")
+        airplay.transportType = 0x6169_7270
+        #expect(store.seedInitialPriorities(activeOutput: airplay, activeInput: nil))
+        #expect(defaults.stringArray(forKey: "speakerPriorities") == nil)
+    }
+}
+
+@Test
+func deviceAliasesAreRoleScopedSurvivePortChangesAndRejectTransientAirPlay() throws {
+    try withDefaults { defaults in
+        let store = PriorityStore(defaults: defaults)
+        let sharedOut = device("shared-uid", role: .output, name: "USB Interface")
+        let sharedIn = device("shared-uid", role: .input, name: "USB Interface")
+        store.remember([sharedOut, sharedIn])
+
+        store.setAlias("  Studio\nMonitors  ", for: sharedOut)
+        store.setAlias("Voice Mic", for: sharedIn)
+        #expect(store.displayName(for: sharedOut) == "Studio Monitors")
+        #expect(store.displayName(for: sharedIn) == "Voice Mic")
+
+        // Forgetting one role preserves the other role's alias.
+        store.forget(uid: "shared-uid", role: .input)
+        #expect(store.alias(for: sharedIn) == nil)
+        #expect(store.alias(for: sharedOut) == "Studio Monitors")
+
+        // Blank clears back to the hardware name.
+        store.setAlias("   ", for: sharedOut)
+        #expect(store.alias(for: sharedOut) == nil)
+        #expect(store.displayName(for: sharedOut) == "USB Interface")
+
+        // Verified USB port change migrates the alias; existing destination alias wins.
+        var oldMic = device("AppleUSBAudioEngine:Vendor:Mic:114000:2", role: .input, name: "USB Mic")
+        oldMic.usesUSBLocation = true
+        store.remember([oldMic])
+        store.setAlias("Desk Mic", for: oldMic)
+
+        var movedMic = device("AppleUSBAudioEngine:Vendor:Mic:1114000:2", role: .input, name: "USB Mic")
+        movedMic.usesUSBLocation = true
+        store.remember([movedMic])
+        #expect(store.displayName(for: movedMic) == "Desk Mic")
+        #expect(store.alias(for: oldMic) == nil)
+
+        // Transient AirPlay never persists an alias.
+        var airplay = device("airplay-2-Audio", name: "AirPlay")
+        airplay.transportType = 0x6169_7270
+        store.setAlias("Living Room", for: airplay)
+        #expect(store.alias(for: airplay) == nil)
+    }
+}

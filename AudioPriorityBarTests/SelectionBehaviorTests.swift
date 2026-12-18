@@ -1493,3 +1493,235 @@ func panelKeysStepThroughProfilesAndMicrophoneOrders() throws {
     model.use(.microphoneOrder)
     #expect(model.microphoneOrderCategory == .speaker)
 }
+
+@Test
+@MainActor
+func freshInstallPreservesActiveSpeakerWithHeadphonesAndZeroAudioWrites() {
+    let defaults = isolatedDefaults()
+    let speakerA = output(1, "speaker-a", "Speaker A")
+    let speakerB = output(2, "speaker-b", "Speaker B")
+    let headphones = output(3, "headphones-1", "AirPods Pro")
+    let micA = input(4, "mic-a", "iPhone Mic")
+    let micB = input(5, "mic-b", "Built-in Mic")
+    let audio = FakeAudio()
+    audio.catalog = [speakerA, speakerB, headphones, micA, micB]
+    audio.defaults[.output] = speakerB.platformID
+    audio.defaults[.input] = micB.platformID
+
+    let model = testModel(audio: audio, defaults: defaults)
+    model.start()
+
+    #expect(audio.selections.isEmpty)
+    #expect(model.currentOutputID == speakerB.platformID)
+    #expect(model.currentInputID == micB.platformID)
+    #expect(model.speakerDevices.map(\.uid) == [speakerB.uid, speakerA.uid])
+    #expect(model.inputDevices.map(\.uid) == [micB.uid, micA.uid])
+
+    // Unchanged callback still makes zero default writes.
+    model.handleDevicesChanged()
+    #expect(audio.selections.isEmpty)
+
+    // A newly connected qualifying headphone takes over normally once it outranks the list.
+    let newHeadset = output(6, "headphones-2", "Sony WH-1000XM5 Headphones")
+    audio.catalog = [speakerA, speakerB, micA, micB]
+    model.handleDevicesChanged()
+    audio.catalog.append(newHeadset)
+    model.handleDevicesChanged()
+    #expect(model.currentOutputID == newHeadset.platformID)
+}
+
+@Test
+@MainActor
+func freshInstallPreservesSeparateDeskMicAlongsidePlayingUSBHeadset() {
+    let defaults = isolatedDefaults()
+    let (headsetOut, headsetMic) = dualRole(serial: "usb-headset")
+    let deskMic = input(9, "desk-mic", "Desk Microphone")
+    let audio = FakeAudio()
+    audio.catalog = [headsetOut, headsetMic, deskMic]
+    audio.defaults[.output] = headsetOut.platformID
+    audio.defaults[.input] = deskMic.platformID
+
+    let model = testModel(audio: audio, defaults: defaults)
+    model.start()
+
+    #expect(audio.selections.isEmpty)
+    #expect(model.currentOutputID == headsetOut.platformID)
+    #expect(model.currentInputID == deskMic.platformID)
+
+    // Unchanged callback still preserves the desk mic without pairing away.
+    model.handleDevicesChanged()
+    #expect(audio.selections.isEmpty)
+    #expect(model.currentInputID == deskMic.platformID)
+
+    // Once the desk mic leaves, automatic routing falls back to the headset mic.
+    audio.catalog = [headsetOut, headsetMic]
+    model.handleDevicesChanged()
+    #expect(model.currentInputID == headsetMic.platformID)
+}
+
+@Test
+@MainActor
+func freshInstallStaysPendingAcrossEmptyScanAndRelaunch() {
+    let defaults = isolatedDefaults()
+    let audio = FakeAudio()
+    let firstLaunch = AppModel(
+        store: PriorityStore(defaults: defaults),
+        audio: audio.operations,
+        link: LinkOperations(isUsable: { $0.isConnected }, state: { _ in nil }),
+        version: "2.13.3"
+    )
+    firstLaunch.start()
+    firstLaunch.stop()
+
+    let speakerA = output(1, "speaker-a", "Speaker A")
+    let speakerB = output(2, "speaker-b", "Speaker B")
+    audio.catalog = [speakerA, speakerB]
+    audio.defaults[.output] = speakerB.platformID
+
+    let secondLaunch = AppModel(
+        store: PriorityStore(defaults: defaults),
+        audio: audio.operations,
+        link: LinkOperations(isUsable: { $0.isConnected }, state: { _ in nil }),
+        version: "2.13.3"
+    )
+    secondLaunch.start()
+    #expect(audio.selections.isEmpty)
+    #expect(secondLaunch.currentOutputID == speakerB.platformID)
+    #expect(secondLaunch.speakerDevices.map(\.uid) == [speakerB.uid, speakerA.uid])
+}
+
+@Test
+@MainActor
+func renamingADeviceNotifiesObserversWithZeroAudioWrites() {
+    let defaults = isolatedDefaults()
+    let speaker = output(1, "speaker-1", "MacBook Pro Speakers")
+    let audio = FakeAudio()
+    audio.catalog = [speaker]
+    audio.defaults[.output] = speaker.platformID
+    let model = testModel(audio: audio, defaults: defaults)
+    model.start()
+    audio.selections.removeAll()
+
+    let observed = ObservationFlag()
+    withObservationTracking {
+        _ = model.displayName(for: speaker)
+    } onChange: {
+        observed.value = true
+    }
+
+    model.setAlias("Desk", for: speaker)
+    #expect(observed.value)
+    #expect(model.displayName(for: speaker) == "Desk")
+    #expect(audio.selections.isEmpty)
+}
+
+@Test
+@MainActor
+func confirmedLinkLossEndsAKeptAutomaticPickButManualModeStaysPut() {
+    let defaults = isolatedDefaults()
+    let store = PriorityStore(defaults: defaults)
+    let topHeadphones = output(1, "airpods", "AirPods Pro")
+    let jabra = output(2, "jabra-dongle", "Jabra Link 380")
+    store.remember([topHeadphones, jabra])
+    store.savePriorities([topHeadphones, jabra], category: .headphone)
+
+    var jabraState: LinkState = .up
+    let audio = FakeAudio()
+    audio.catalog = [topHeadphones, jabra]
+    let model = AppModel(
+        store: store,
+        audio: audio.operations,
+        link: LinkOperations(
+            isUsable: { $0.uid != jabra.uid || (jabraState != .down && jabraState != .checking) },
+            state: { $0.uid == jabra.uid ? jabraState : nil }
+        )
+    )
+    model.start()
+    #expect(model.currentOutputID == topHeadphones.platformID)
+
+    // Pick the lower-ranked Jabra in Automatic mode; unknown leaves the pick alone.
+    model.activate(jabra)
+    #expect(model.currentOutputID == jabra.platformID)
+    jabraState = .unknown
+    model.handleLinkChanged()
+    #expect(model.currentOutputID == jabra.platformID)
+
+    // Confirmed `.down` clears the kept Automatic pick and falls back to AirPods.
+    jabraState = .down
+    model.handleLinkChanged()
+    #expect(model.currentOutputID == topHeadphones.platformID)
+
+    // In Manual mode, confirmed `.down` does not auto-switch away.
+    jabraState = .up
+    model.handleLinkChanged()
+    model.setManualMode(true)
+    model.activate(jabra)
+    #expect(model.currentOutputID == jabra.platformID)
+    audio.selections.removeAll()
+    jabraState = .down
+    model.handleLinkChanged()
+    #expect(model.currentOutputID == jabra.platformID)
+    #expect(audio.selections.isEmpty)
+}
+
+@Test
+@MainActor
+func manualSelectionParityRejectsDownDevicesAcrossRowsShortcutsAndPairing() throws {
+    let defaults = isolatedDefaults()
+    let store = PriorityStore(defaults: defaults)
+    let (headsetOut, headsetMic) = dualRole(serial: "jabra-pair")
+    let speakers = output(10, "builtin-speakers", "MacBook Pro Speakers")
+    let builtinMic = input(11, "builtin-mic", "MacBook Pro Microphone")
+    store.remember([speakers, builtinMic, headsetOut, headsetMic])
+    store.savePriorities([speakers], category: .speaker)
+    store.savePriorities([headsetOut], category: .headphone)
+    store.savePriorities([builtinMic, headsetMic], role: .input)
+
+    var states: [String: LinkState] = [
+        headsetOut.roleIdentifier: .down,
+        headsetMic.roleIdentifier: .down,
+    ]
+    let audio = FakeAudio()
+    audio.catalog = [speakers, builtinMic, headsetOut, headsetMic]
+    let model = AppModel(
+        store: store,
+        audio: audio.operations,
+        link: LinkOperations(
+            isUsable: { device in
+                let s = states[device.roleIdentifier]
+                return device.isConnected && s != .down && s != .checking
+            },
+            state: { states[$0.roleIdentifier] }
+        )
+    )
+    model.start()
+    #expect(model.currentOutputID == speakers.platformID)
+    #expect(model.currentInputID == builtinMic.platformID)
+
+    // Both row click and Shortcut reject a confirmed `.down` output.
+    model.activate(headsetOut)
+    #expect(model.currentOutputID == speakers.platformID)
+    #expect(throws: ShortcutError.self) {
+        try model.selectManually(uid: headsetOut.uid, role: .output)
+    }
+
+    // If the output is `.checking` (still manually selectable) while its partner
+    // mic is confirmed `.down`, manual selection picks the output without pairing
+    // onto the down microphone.
+    states[headsetOut.roleIdentifier] = .checking
+    try model.selectManually(uid: headsetOut.uid, role: .output)
+    #expect(model.currentOutputID == headsetOut.platformID)
+    #expect(model.currentInputID == builtinMic.platformID)
+
+    // Telemetry-only headset update invalidates observers without routing writes.
+    audio.selections.removeAll()
+    let observed = ObservationFlag()
+    withObservationTracking {
+        _ = model.linkState(for: headsetOut)
+    } onChange: {
+        observed.value = true
+    }
+    model.handleHeadsetChanged()
+    #expect(observed.value)
+    #expect(audio.selections.isEmpty)
+}

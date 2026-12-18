@@ -41,7 +41,7 @@
 - **Bluetooth in one click.** Connect and disconnect paired speakers and headphones from the panel.
 - **Battery at a glance.** AirPods buds and case, and Jabra headsets on a Link dongle.
 - **Jabra headset settings.** Switch noise cancellation, HearThrough, sidetone and the busylight on a Jabra headset on a Link dongle, from its row, or light the busylight while an app uses its microphone. Tested on an Evolve2 85.
-- **Native.** Laid out like the macOS Sound menu, with Liquid Glass on macOS 26, VoiceOver support, and automatic updates.
+- **Native.** Laid out like the macOS Sound menu, with Liquid Glass on macOS 26, VoiceOver support, custom device names, optional menu bar device names, English, French, and Simplified Chinese UI, and automatic updates.
 
 ## Install
 

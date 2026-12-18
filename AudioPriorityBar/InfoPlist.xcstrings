@@ -1,0 +1,29 @@
+{
+  "sourceLanguage" : "en",
+  "strings" : {
+    "NSBluetoothAlwaysUsageDescription" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Audio Priority Bar connects and disconnects the Bluetooth speakers and headphones you choose in its panel."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Audio Priority Bar connecte et déconnecte les haut-parleurs et casques Bluetooth que vous choisissez dans son panneau."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Audio Priority Bar 用于连接和断开你在面板中选择的蓝牙扬声器与耳机。"
+          }
+        }
+      }
+    }
+  },
+  "version" : "1.0"
+}

@@ -63,12 +63,16 @@ struct OutputDeviceEntity: AppEntity {
 struct OutputDeviceQuery: EntityQuery {
     @MainActor
     func entities(for identifiers: [String]) async throws -> [OutputDeviceEntity] {
-        IntentTarget.devices(for: identifiers, role: .output).map { OutputDeviceEntity(id: $0, name: $1.name) }
+        IntentTarget.devices(for: identifiers, role: .output).map { id, device in
+            OutputDeviceEntity(id: id, name: IntentTarget.model?.displayName(for: device) ?? device.name)
+        }
     }
 
     @MainActor
     func suggestedEntities() async throws -> [OutputDeviceEntity] {
-        IntentTarget.devices(.output).map { OutputDeviceEntity(id: $0.uid, name: $0.name) }
+        IntentTarget.devices(.output).map { device in
+            OutputDeviceEntity(id: device.uid, name: IntentTarget.model?.displayName(for: device) ?? device.name)
+        }
     }
 }
 
@@ -85,12 +89,16 @@ struct MicrophoneEntity: AppEntity {
 struct MicrophoneQuery: EntityQuery {
     @MainActor
     func entities(for identifiers: [String]) async throws -> [MicrophoneEntity] {
-        IntentTarget.devices(for: identifiers, role: .input).map { MicrophoneEntity(id: $0, name: $1.name) }
+        IntentTarget.devices(for: identifiers, role: .input).map { id, device in
+            MicrophoneEntity(id: id, name: IntentTarget.model?.displayName(for: device) ?? device.name)
+        }
     }
 
     @MainActor
     func suggestedEntities() async throws -> [MicrophoneEntity] {
-        IntentTarget.devices(.input).map { MicrophoneEntity(id: $0.uid, name: $0.name) }
+        IntentTarget.devices(.input).map { device in
+            MicrophoneEntity(id: device.uid, name: IntentTarget.model?.displayName(for: device) ?? device.name)
+        }
     }
 }
 

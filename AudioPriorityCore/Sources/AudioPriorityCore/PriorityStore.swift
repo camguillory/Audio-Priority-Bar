@@ -34,6 +34,7 @@ public final class PriorityStore {
         static let outlinesMenuBarIcon = "outlinesMenuBarIcon"
         static let menuBarDevices = "menuBarDevices"
         static let showsMenuBarVolume = "showsMenuBarVolume"
+        static let showsMenuBarDeviceNames = "showsMenuBarDeviceNames"
         static let pulsesMutedMicrophone = "pulsesMutedMicrophone"
         static let redIconWhenManual = "redIconWhenManual"
         static let keepsDebugLog = "keepsDebugLog"
@@ -41,6 +42,9 @@ public final class PriorityStore {
         static let activePriorityProfile = "activePriorityProfile"
         static let profileBeforeFocus = "profileBeforeFocus"
         static let acknowledgedVersion = "acknowledgedVersion"
+        static let initialPrioritiesSeeded = "initialPrioritiesSeeded_v1"
+        static let deviceAliases = "deviceAliases"
+        static let appLanguage = "appLanguage"
     }
 
     /// Marks a microphone muted through its mute property rather than by
@@ -85,6 +89,58 @@ public final class PriorityStore {
             )
             migrateLegacyNeverUseIfNeeded()
         }
+    }
+
+    /// True until a genuinely fresh installation has observed a non-empty
+    /// hardware snapshot (or the user has saved an explicit priority order).
+    public var needsInitialPrioritySeed: Bool {
+        if let seeded = defaults.object(forKey: Key.initialPrioritiesSeeded) as? Bool {
+            return !seeded
+        }
+        return !hasExistingInstallState
+    }
+
+    /// Captures whether this store belongs to a fresh installation before
+    /// startup writes `acknowledgedVersion`, profiles, or `knownDevices`.
+    public func recordInstallFreshnessIfNeeded() {
+        guard defaults.object(forKey: Key.initialPrioritiesSeeded) == nil else { return }
+        defaults.set(hasExistingInstallState, forKey: Key.initialPrioritiesSeeded)
+    }
+
+    /// Seeds only the currently active output and input at the head of their
+    /// own empty priority lists on a fresh install, leaving all other devices
+    /// in discovery order. Never overwrites existing rankings.
+    @discardableResult
+    public func seedInitialPriorities(
+        activeOutput: AudioDevice?,
+        activeInput: AudioDevice?
+    ) -> Bool {
+        guard needsInitialPrioritySeed else { return false }
+        if let output = activeOutput, !output.isTransientAirPlay {
+            let key = priorityKey(role: .output, category: category(for: output))
+            if (defaults.stringArray(forKey: key) ?? []).isEmpty {
+                defaults.set([output.uid], forKey: key)
+            }
+        }
+        if let input = activeInput {
+            let key = priorityKey(role: .input, category: nil)
+            if (defaults.stringArray(forKey: key) ?? []).isEmpty {
+                defaults.set([input.uid], forKey: key)
+            }
+        }
+        defaults.set(true, forKey: Key.initialPrioritiesSeeded)
+        return true
+    }
+
+    private var hasExistingInstallState: Bool {
+        !knownDevices.isEmpty
+            || defaults.bool(forKey: Key.virtualDefaults)
+            || defaults.string(forKey: Key.acknowledgedVersion) != nil
+            || defaults.data(forKey: Key.priorityProfiles) != nil
+            || defaults.object(forKey: Key.inputPriorities) != nil
+            || defaults.object(forKey: Key.headphoneMicrophonePriorities) != nil
+            || defaults.object(forKey: Key.speakerPriorities) != nil
+            || defaults.object(forKey: Key.headphonePriorities) != nil
     }
 
     public var knownDevices: [StoredDevice] {
@@ -255,6 +311,13 @@ public final class PriorityStore {
             values[uid] = chosen
             defaults.set(values, forKey: key)
         }
+        var aliasesByRole = deviceAliases
+        let rolePrefix = "\(device.role.rawValue):"
+        if let chosen = ([uid] + ids).compactMap({ aliasesByRole[rolePrefix + $0] }).first {
+            for old in ids { aliasesByRole.removeValue(forKey: rolePrefix + old) }
+            aliasesByRole[device.roleIdentifier] = chosen
+            defaults.set(aliasesByRole, forKey: Key.deviceAliases)
+        }
     }
 
     /// A Bluetooth device forgotten while off stays out of the panel, though
@@ -301,6 +364,43 @@ public final class PriorityStore {
             }
         }
         remove(AudioDevice.pairingKey(of: uid), from: Key.separatelySelectedDevices)
+        var aliasesByRole = deviceAliases
+        if aliasesByRole.removeValue(forKey: "\(role.rawValue):\(uid)") != nil {
+            defaults.set(aliasesByRole, forKey: Key.deviceAliases)
+        }
+    }
+
+    /// Role-scoped custom display names (`"\(role.rawValue):\(uid)"`), shared
+    /// across profiles. Hardware matching and diagnostics always keep `device.name`.
+    public var deviceAliases: [String: String] {
+        defaults.dictionary(forKey: Key.deviceAliases) as? [String: String] ?? [:]
+    }
+
+    public func alias(for uid: String, role: DeviceRole) -> String? {
+        deviceAliases["\(role.rawValue):\(uid)"]
+    }
+
+    public func alias(for device: AudioDevice) -> String? {
+        alias(for: device.uid, role: device.role)
+    }
+
+    public func displayName(for device: AudioDevice) -> String {
+        alias(for: device) ?? device.name
+    }
+
+    public func setAlias(_ alias: String?, for device: AudioDevice) {
+        guard !device.isTransientAirPlay else { return }
+        let normalized = alias?
+            .components(separatedBy: .newlines)
+            .joined(separator: " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        var values = deviceAliases
+        if let normalized, !normalized.isEmpty {
+            values[device.roleIdentifier] = normalized
+        } else {
+            values.removeValue(forKey: device.roleIdentifier)
+        }
+        defaults.set(values, forKey: Key.deviceAliases)
     }
 
     public var isManualMode: Bool {
@@ -392,6 +492,18 @@ public final class PriorityStore {
     public var showsMenuBarVolume: Bool {
         get { defaults.bool(forKey: Key.showsMenuBarVolume) }
         set { defaults.set(newValue, forKey: Key.showsMenuBarVolume) }
+    }
+
+    public var showsMenuBarDeviceNames: Bool {
+        get { defaults.bool(forKey: Key.showsMenuBarDeviceNames) }
+        set { defaults.set(newValue, forKey: Key.showsMenuBarDeviceNames) }
+    }
+
+    public var appLanguage: AppLanguage {
+        get {
+            defaults.string(forKey: Key.appLanguage).flatMap(AppLanguage.init(rawValue:)) ?? .system
+        }
+        set { defaults.set(newValue.rawValue, forKey: Key.appLanguage) }
     }
 
     /// Whether the menu bar icon pulses while the active microphone is muted.
@@ -701,6 +813,9 @@ public final class PriorityStore {
             Self.mergeVisibleOrder(visible, into: stored),
             forKey: key
         )
+        if needsInitialPrioritySeed {
+            defaults.set(true, forKey: Key.initialPrioritiesSeeded)
+        }
     }
 
     private func add(_ uid: String, to key: String) {
